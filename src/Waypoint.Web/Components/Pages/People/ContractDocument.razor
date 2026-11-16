@@ -1,0 +1,26 @@
+@* Renders a contract body. The body is plain text with one convention ("# " starts a heading); every character is
+   HTML-encoded by Razor, so nothing typed into a job title or scope of work can become markup. *@
+<article class="document" aria-label="Agreement text">
+    @foreach (var block in blocks)
+    {
+        if (block.IsHeading)
+        {
+            <h3>@block.Text</h3>
+        }
+        else
+        {
+            <p>@block.Text</p>
+        }
+    }
+</article>
+
+@code {
+    private List<(bool IsHeading, string Text)> blocks = [];
+
+    [Parameter, EditorRequired] public string Body { get; set; } = "";
+
+    protected override void OnParametersSet() =>
+        blocks = Body.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(line => line.StartsWith("# ", StringComparison.Ordinal) ? (true, line[2..]) : (false, line))
+            .ToList();
+}

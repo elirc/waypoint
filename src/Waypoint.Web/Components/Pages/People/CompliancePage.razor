@@ -1,0 +1,151 @@
+@page "/compliance"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.ComplianceManage)]
+@inherits AppPage
+@inject ListCompliance ListUseCase
+@inject ReviewWorkerDocument ReviewUseCase
+
+<PageHeader Title="Compliance" Subtitle="Documents your workforce must have on file: what is missing, waiting for review, or about to expire." />
+
+<FormErrors Error="@Error" />
+<FieldErrorList Errors="FieldErrors" />
+
+@if (data is not null)
+{
+    <div class="stats">
+        <Stat Label="To review" Value="@data.Summary.ToReview.ToString()" Hint="uploaded, waiting for a decision" Link="@Url(ComplianceView.Review)" />
+        <Stat Label="Missing" Value="@data.Summary.Missing.ToString()" Hint="never provided, or rejected" Link="@Url(ComplianceView.Missing)" />
+        <Stat Label="Expiring soon" Value="@data.Summary.ExpiringSoon.ToString()" Hint="@($"within {DocumentRequirement.ExpiryWarningDays} days")" Link="@Url(ComplianceView.Expiring)" />
+        <Stat Label="Expired" Value="@data.Summary.Expired.ToString()" Hint="no valid document on file" Link="@Url(ComplianceView.Expired)" />
+    </div>
+
+    <nav class="tabs" aria-label="Compliance views">
+        @foreach (var (option, label) in Views)
+        {
+            <a class="tab @(view == option ? "active" : null)" href="@Url(option)" aria-current="@(view == option ? "page" : null)">@label</a>
+        }
+    </nav>
+
+    <form method="get" action="/compliance" class="toolbar">
+        <input type="hidden" name="status" value="@ViewKey(view)" />
+        <div class="field">
+            <label for="country">Country</label>
+            <select id="country" name="country">
+                <option value="">All countries</option>
+                @foreach (var option in CountryCatalog.All)
+                {
+                    <option value="@option.Code" selected="@(option.Code == Country)">@option.Name</option>
+                }
+            </select>
+        </div>
+        <button type="submit" class="btn">Filter</button>
+    </form>
+
+    <Card Flush="true">
+        @if (data.Rows.TotalCount == 0)
+        {
+            <EmptyState Title="@(view == ComplianceView.Issues ? "Everything is in order" : "Nothing in this view")" Message="Requirements come from each worker's country and are created when onboarding starts." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Worker</th><th>Document</th><th>Status</th><th>Expires</th><th>Action</th></tr></thead>
+                    <tbody>
+                        @foreach (var row in data.Rows.Items)
+                        {
+                            <tr>
+                                <td><a href="/people/@row.WorkerId?tab=documents">@row.WorkerName</a><br /><span class="muted">@Fmt.Country(row.CountryCode) · @Fmt.Label(row.WorkerStatus)</span></td>
+                                <td>
+                                    @row.Label
+                                    @if (row.Status == ComplianceStatus.Rejected && row.LastRejectionReason is not null) { <br /><span class="muted">Rejected: @row.LastRejectionReason</span> }
+                                </td>
+                                <td>
+                                    <Badge Text="@PeopleUi.Label(row.Status)" Tone="@PeopleUi.Tone(row.Status)" />
+                                    @if (row.Pending is not null && row.Status != ComplianceStatus.PendingReview) { <br /><span class="muted">replacement in review</span> }
+                                </td>
+                                <td>
+                                    @if (row.ExpiresOn is { } expires)
+                                    {
+                                        @Fmt.Date(expires)<br /><span class="muted">@PeopleUi.DaysLeft(row.DaysLeft)</span>
+                                    }
+                                    else
+                                    {
+                                        <span>—</span>
+                                    }
+                                </td>
+                                <td>
+                                    @if (row.Pending is { } pending)
+                                    {
+                                        <a href="/files/@pending.FileId">@pending.FileName</a>
+                                        <form method="post" @formname="@($"approve-{pending.Id}")" @onsubmit="() => ReviewAsync(pending.Id, true)" class="inline review-form">
+                                            <AntiforgeryToken />
+                                            <label class="sr-only" for="@($"exp-{pending.Id}")">Expiry date of @row.Label for @row.WorkerName</label>
+                                            <input id="@($"exp-{pending.Id}")" type="date" name="Review.ExpiresOn" value="@Fmt.IsoDate(pending.ExpiresOn)" />
+                                            <button type="submit" class="btn btn-sm btn-primary">Approve</button>
+                                        </form>
+                                        <form method="post" @formname="@($"reject-{pending.Id}")" @onsubmit="() => ReviewAsync(pending.Id, false)" class="inline review-form">
+                                            <AntiforgeryToken />
+                                            <label class="sr-only" for="@($"why-{pending.Id}")">Reason for rejecting @row.Label for @row.WorkerName</label>
+                                            <input id="@($"why-{pending.Id}")" name="Review.Reason" maxlength="500" placeholder="Reason" />
+                                            <button type="submit" class="btn btn-sm btn-danger">Reject</button>
+                                        </form>
+                                    }
+                                    else
+                                    {
+                                        <a class="btn btn-sm" href="/people/@row.WorkerId?tab=documents">Open</a>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="@data.Rows.Page" TotalPages="@data.Rows.TotalPages" TotalCount="@data.Rows.TotalCount" />
+    <p class="hint">Reminders go to the worker and to compliance staff 60, 30 and 7 days before a document expires, and again when it has expired.</p>
+}
+
+@code {
+    private static readonly (ComplianceView View, string Label)[] Views =
+        [(ComplianceView.Issues, "All issues"), (ComplianceView.Review, "To review"), (ComplianceView.Missing, "Missing"), (ComplianceView.Expiring, "Expiring soon"), (ComplianceView.Expired, "Expired")];
+
+    private ComplianceDto? data;
+    private ComplianceView view;
+
+    [SupplyParameterFromQuery(Name = "status")] private string? StatusText { get; set; }
+    [SupplyParameterFromQuery(Name = "country")] private string? Country { get; set; }
+    [SupplyParameterFromQuery(Name = "page")] private int? PageNumber { get; set; }
+
+    // No FormName: bound for whichever row's form was posted.
+    [SupplyParameterFromForm] private ReviewInput Review { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Review ??= new();
+        view = PeopleUi.Enum<ComplianceView>(StatusText) ?? ComplianceView.Issues;
+        await LoadAsync(async () => data = await ListUseCase.Handle(view, Country, new PageRequest(PageNumber ?? 1), Ct));
+    }
+
+    private static string ViewKey(ComplianceView option) => option.ToString().ToLowerInvariant();
+
+    private string Url(ComplianceView option)
+    {
+        var url = option == ComplianceView.Issues ? "/compliance" : $"/compliance?status={ViewKey(option)}";
+        return string.IsNullOrWhiteSpace(Country) ? url : url + (url.Contains('?') ? "&" : "?") + $"country={Uri.EscapeDataString(Country)}";
+    }
+
+    private async Task ReviewAsync(Guid documentId, bool approve)
+    {
+        if (await SubmitAsync(() => ReviewUseCase.Handle(new ReviewDocumentCommand(documentId, approve, PeopleUi.Date(Review.ExpiresOn), Review.Reason), Ct)))
+        {
+            RedirectWithFlash(Url(view), approve ? "Document approved." : "Document rejected; the worker was notified.");
+        }
+    }
+
+    private sealed class ReviewInput
+    {
+        public string? ExpiresOn { get; set; }
+        public string? Reason { get; set; }
+    }
+}

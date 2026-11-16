@@ -1,0 +1,33 @@
+@page "/countries"
+@attribute [Authorize]
+@inherits AppPage
+
+@* Reference data from the in-code CountryCatalog: no use case and no database, so there is nothing to authorize beyond "signed in". *@
+<PageHeader Title="Country guides" Subtitle="Where Waypoint can employ people for you, and the headline rules in each country." />
+
+<Alert Kind="info">Illustrative figures for planning — simplified, not legal or tax advice.</Alert>
+
+@foreach (var region in CountryCatalog.All.GroupBy(c => c.Region).OrderBy(g => g.Key, StringComparer.Ordinal))
+{
+    <Card Title="@region.Key" Flush="true">
+        <div class="table-wrap">
+            <table class="table">
+                <thead><tr><th>Country</th><th>Currency</th><th class="num">Employer on-costs</th><th class="num">Paid leave</th><th class="num">Notice</th><th>Payroll</th></tr></thead>
+                <tbody>
+                    @foreach (var country in region.OrderBy(c => c.Name, StringComparer.Ordinal))
+                    {
+                        <tr>
+                            <td><a href="/countries/@country.Code">@country.Name</a></td>
+                            <td>@country.Currency</td>
+                            <td class="num">@Fmt.Percent(country.EmployerContributions.Sum(c => c.Rate))<span class="sr-only"> of salary before caps</span></td>
+                            <td class="num">@country.StatutoryAnnualLeaveDays days</td>
+                            <td class="num">@country.NoticePeriodDays days</td>
+                            <td>@Fmt.Label(country.PayFrequency)@(country.SalaryMonthsPerYear > 12 ? $", {country.SalaryMonthsPerYear} salaries" : "")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </Card>
+}
+<p class="hint">Employer on-costs are the sum of contribution rates before salary caps; use the <a href="/tools/cost-calculator">cost calculator</a> for a real figure.</p>

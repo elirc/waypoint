@@ -1,0 +1,317 @@
+@page "/hire/{Id:guid}"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.WorkersManage)]
+@inherits AppPage
+@inject GetHireDraft DraftUseCase
+@inject ListManagerOptions ManagersUseCase
+@inject EditHireDraft EditUseCase
+@inject CompleteHire CompleteUseCase
+
+@if (draft is not null)
+{
+    <PageHeader Title="@(draft.DisplayName == "Unnamed hire" ? "New hire" : $"Hire {draft.DisplayName}")" Subtitle="Saved automatically after each step. You can leave and resume from the Hire page." BackHref="/hire" BackText="Hire" />
+
+    @if (draft.Status != HireDraftStatus.InProgress)
+    {
+        <Alert Kind="info">
+            This draft is @Fmt.Label(draft.Status).ToLowerInvariant().
+            @if (draft.WorkerId is { } workerId) { <a href="/people/@workerId">Open the worker's profile</a> }
+        </Alert>
+    }
+    else
+    {
+        <ol class="steps" aria-label="Hire steps">
+            @for (var number = 1; number <= HireDraft.LastStep; number++)
+            {
+                var index = number;
+                var state = index == step ? "current" : index <= draft.ReachedStep ? "done" : "todo";
+                <li class="step step-@state" aria-current="@(index == step ? "step" : null)">
+                    @if (index <= draft.ReachedStep && index != step)
+                    {
+                        <a href="/hire/@Id?step=@index">@index. @StepNames[index - 1]</a>
+                    }
+                    else
+                    {
+                        <span>@index. @StepNames[index - 1]</span>
+                    }
+                </li>
+            }
+        </ol>
+
+        <FormErrors Error="@Error" />
+
+        @if (step == 1)
+        {
+            <Card Title="How and where will they work?">
+                <form method="post" @formname="basics" @onsubmit="SaveBasicsAsync" class="form form-wide">
+                    <AntiforgeryToken />
+                    <fieldset class="choice" aria-describedby="type-help">
+                        <legend>Engagement</legend>
+                        <label class="check"><input type="radio" name="Basics.Type" value="EorEmployee" checked="@(Basics.Type != "Contractor")" /> <span><strong>EOR employee</strong> — Waypoint's local entity employs them for you: payroll, taxes, benefits and a compliant local contract.</span></label>
+                        <label class="check"><input type="radio" name="Basics.Type" value="Contractor" checked="@(Basics.Type == "Contractor")" /> <span><strong>Contractor</strong> — an independent professional who invoices you. No payroll, no paid leave.</span></label>
+                        @if (FieldErrors.TryGetValue("type", out var typeErrors)) { <p class="field-error">@typeErrors[0]</p> }
+                    </fieldset>
+                    <p id="type-help" class="hint">Unsure? If you set their hours, give them equipment and they work only for you, most countries will treat them as an employee.</p>
+                    <Field Label="Country of work" For="country" Errors="FieldErrors" Key="countryCode" Hint="Where the person lives and works — not where your company is.">
+                        <select id="country" name="Basics.CountryCode" required>
+                            <CountryOptions Selected="@Basics.CountryCode" />
+                        </select>
+                    </Field>
+                    @if (draft.ReachedStep > 1)
+                    {
+                        <p class="hint">Changing the engagement or country resets compensation and contract terms, because currency and statutory limits depend on them.</p>
+                    }
+                    <button type="submit" class="btn btn-primary">Save and continue</button>
+                </form>
+            </Card>
+        }
+        else if (step == 2)
+        {
+            <Card Title="Who are you hiring?">
+                <form method="post" @formname="person" @onsubmit="SavePersonAsync" class="form form-wide">
+                    <AntiforgeryToken />
+                    <div class="grid-2">
+                        <Field Label="First name" For="firstName" Errors="FieldErrors" Key="firstName">
+                            <input id="firstName" name="Person.FirstName" value="@Person.FirstName" required maxlength="80" />
+                        </Field>
+                        <Field Label="Last name" For="lastName" Errors="FieldErrors" Key="lastName">
+                            <input id="lastName" name="Person.LastName" value="@Person.LastName" required maxlength="80" />
+                        </Field>
+                        <Field Label="Personal email" For="email" Errors="FieldErrors" Key="email" Hint="The portal invitation and the agreement are sent here.">
+                            <input id="email" name="Person.Email" type="email" value="@Person.Email" required />
+                        </Field>
+                        <Field Label="Job title" For="jobTitle" Errors="FieldErrors" Key="jobTitle">
+                            <input id="jobTitle" name="Person.JobTitle" value="@Person.JobTitle" required maxlength="120" />
+                        </Field>
+                        <Field Label="Department" For="department" Errors="FieldErrors" Key="department" Optional="true">
+                            <input id="department" name="Person.Department" value="@Person.Department" maxlength="120" />
+                        </Field>
+                        <Field Label="Manager" For="manager" Errors="FieldErrors" Key="managerWorkerId" Optional="true" Hint="Approves their time off and expenses.">
+                            <select id="manager" name="Person.ManagerWorkerId">
+                                <option value="">No manager</option>
+                                @foreach (var manager in managers)
+                                {
+                                    <option value="@manager.Id" selected="@(manager.Id.ToString() == Person.ManagerWorkerId)">@manager.FullName — @manager.JobTitle</option>
+                                }
+                            </select>
+                        </Field>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Save and continue</button>
+                </form>
+            </Card>
+        }
+        else if (step == 3)
+        {
+            <Card Title="Compensation and start date">
+                <form method="post" @formname="compensation" @onsubmit="SaveCompensationAsync" class="form form-wide">
+                    <AntiforgeryToken />
+                    <div class="grid-3">
+                        @if (isEmployee)
+                        {
+                            <Field Label="@($"Annual gross salary ({country?.Currency})")" For="amount" Errors="FieldErrors" Key="compensationAmount" Hint="@($"Employees in {country?.Name} are paid in {country?.Currency}{(country?.SalaryMonthsPerYear > 12 ? $", in {country.SalaryMonthsPerYear} instalments" : "")}.")">
+                                <input id="amount" name="Comp.Amount" inputmode="decimal" value="@Comp.Amount" required />
+                            </Field>
+                        }
+                        else
+                        {
+                            <Field Label="Rate" For="amount" Errors="FieldErrors" Key="compensationAmount">
+                                <input id="amount" name="Comp.Amount" inputmode="decimal" value="@Comp.Amount" required />
+                            </Field>
+                            <Field Label="Currency" For="currency" Errors="FieldErrors" Key="compensationCurrency">
+                                <select id="currency" name="Comp.Currency"><CurrencyOptions Selected="@(Comp.Currency ?? "USD")" /></select>
+                            </Field>
+                            <Field Label="Paid" For="basis" Errors="FieldErrors" Key="payBasis">
+                                <select id="basis" name="Comp.PayBasis">
+                                    <option value="Monthly" selected="@(Comp.PayBasis != "Hourly")">Per month (retainer)</option>
+                                    <option value="Hourly" selected="@(Comp.PayBasis == "Hourly")">Per hour</option>
+                                </select>
+                            </Field>
+                        }
+                        <Field Label="Start date" For="startDate" Errors="FieldErrors" Key="startDate" Hint="Allow time for documents and signatures — two to three weeks is typical.">
+                            <input id="startDate" name="Comp.StartDate" type="date" value="@Comp.StartDate" required />
+                        </Field>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Save and continue</button>
+                </form>
+            </Card>
+            @if (draft.Estimate is { } estimate)
+            {
+                <Card Title="What this costs you">
+                    <dl class="dl">
+                        <dt>Gross salary</dt><dd>@Fmt.Money(estimate.AnnualGross) per year</dd>
+                        <dt>Employer contributions</dt><dd>@Fmt.Money(estimate.AnnualContributions) per year</dd>
+                        <dt>Waypoint fee</dt><dd>@Fmt.Money(estimate.MonthlyFee) per month</dd>
+                        <dt>Total</dt><dd><strong>@Fmt.Money(estimate.TotalMonthlyBilling) per month</strong> · @Fmt.Money(estimate.TotalAnnualBilling) per year</dd>
+                    </dl>
+                    <p class="hint section-gap">Estimate for the saved salary, converted at an indicative rate. <a href="/tools/cost-calculator?country=@draft.CountryCode&amp;salary=@PeopleUi.Number(draft.CompensationAmount)">See the full breakdown</a>.</p>
+                </Card>
+            }
+        }
+        else if (step == 4)
+        {
+            <Card Title="Contract terms">
+                <form method="post" @formname="terms" @onsubmit="SaveTermsAsync" class="form form-wide">
+                    <AntiforgeryToken />
+                    <div class="grid-3">
+                        @if (isEmployee)
+                        {
+                            <Field Label="Probation (days)" For="probation" Errors="FieldErrors" Key="probationDays" Hint="@($"0 to {country?.MaxProbationDays} days in {country?.Name}.")">
+                                <input id="probation" name="Terms.ProbationDays" inputmode="numeric" value="@Terms.ProbationDays" required />
+                            </Field>
+                        }
+                        <Field Label="Notice period (days)" For="notice" Errors="FieldErrors" Key="noticePeriodDays" Hint="@(isEmployee ? $"At least {country?.NoticePeriodDays} days by law." : $"0 to {ContractTermsPolicy.MaxContractorNoticeDays} days.")">
+                            <input id="notice" name="Terms.NoticePeriodDays" inputmode="numeric" value="@Terms.NoticePeriodDays" required />
+                        </Field>
+                        @if (isEmployee)
+                        {
+                            <Field Label="Paid leave (days a year)" For="leave" Errors="FieldErrors" Key="paidLeaveDays" Hint="@($"At least {country?.StatutoryAnnualLeaveDays} days by law, plus {country?.PublicHolidays} public holidays.")">
+                                <input id="leave" name="Terms.PaidLeaveDays" inputmode="numeric" value="@Terms.PaidLeaveDays" required />
+                            </Field>
+                        }
+                    </div>
+                    @if (!isEmployee)
+                    {
+                        <Field Label="Scope of work" For="scope" Errors="FieldErrors" Key="scopeOfWork" Hint="The services and deliverables. This paragraph is printed in the agreement.">
+                            <textarea id="scope" name="Terms.ScopeOfWork" rows="4" maxlength="2000" required>@Terms.ScopeOfWork</textarea>
+                        </Field>
+                    }
+                    <button type="submit" class="btn btn-primary">Save and continue</button>
+                </form>
+            </Card>
+        }
+        else
+        {
+            <Card Title="Review">
+                <dl class="dl">
+                    <dt>Engagement</dt><dd>@(draft.Type is { } type ? PeopleUi.TypeLabel(type) : "—") in @Fmt.Country(draft.CountryCode)</dd>
+                    <dt>Name</dt><dd>@draft.FirstName @draft.LastName</dd>
+                    <dt>Email</dt><dd>@draft.Email</dd>
+                    <dt>Role</dt><dd>@draft.JobTitle@(draft.Department is null ? "" : $", {draft.Department}")</dd>
+                    <dt>Manager</dt><dd>@(draft.ManagerName ?? "—")</dd>
+                    <dt>Compensation</dt>
+                    <dd>@(draft is { CompensationAmount: { } amount, CompensationCurrency: { } currency, PayBasis: { } basis } ? PeopleUi.Pay(new Money(amount, currency).Rounded(), basis) : "—")</dd>
+                    <dt>Start date</dt><dd>@Fmt.Date(draft.StartDate)</dd>
+                    @if (isEmployee)
+                    {
+                        <dt>Probation</dt><dd>@(draft.ProbationDays is 0 or null ? "None" : $"{draft.ProbationDays} days")</dd>
+                        <dt>Paid leave</dt><dd>@draft.PaidLeaveDays days a year</dd>
+                    }
+                    <dt>Notice period</dt><dd>@draft.NoticePeriodDays days</dd>
+                    @if (!isEmployee)
+                    {
+                        <dt>Scope of work</dt><dd>@draft.ScopeOfWork</dd>
+                    }
+                    @if (draft.Estimate is { } estimate)
+                    {
+                        <dt>Estimated cost</dt><dd>@Fmt.Money(estimate.TotalMonthlyBilling) per month including the Waypoint fee</dd>
+                    }
+                </dl>
+                <p class="section-gap">Creating the hire adds @draft.FirstName to People as a draft and generates their agreement. Nothing is sent to them until you start onboarding.</p>
+                <div class="toolbar">
+                    <ActionForm Name="complete" Label="Create hire" Class="btn-primary" OnSubmit="CompleteAsync" />
+                    <a class="btn btn-ghost" href="/hire/@Id?step=4">Back</a>
+                </div>
+            </Card>
+        }
+    }
+}
+
+@code {
+    private static readonly string[] StepNames = ["Engagement", "Person", "Compensation", "Terms", "Review"];
+
+    private HireDraftDto? draft;
+    private IReadOnlyList<ManagerOptionDto> managers = [];
+    private CountryProfile? country;
+    private bool isEmployee;
+    private int step = 1;
+
+    [Parameter] public Guid Id { get; set; }
+    [SupplyParameterFromQuery(Name = "step")] private int? StepNumber { get; set; }
+
+    [SupplyParameterFromForm(FormName = "basics")] private BasicsInput Basics { get; set; } = null!;
+    [SupplyParameterFromForm(FormName = "person")] private PersonInput Person { get; set; } = null!;
+    [SupplyParameterFromForm(FormName = "compensation")] private CompensationInput Comp { get; set; } = null!;
+    [SupplyParameterFromForm(FormName = "terms")] private TermsInput Terms { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var loaded = await LoadAsync(async () =>
+        {
+            draft = await DraftUseCase.Handle(Id, Ct);
+            // A step can only be opened once the ones before it were saved; anything else falls back to the furthest reached step.
+            step = StepNumber is { } requested && requested >= 1 && requested <= draft.ReachedStep ? requested : draft.ReachedStep;
+            if (step == 2)
+            {
+                managers = await ManagersUseCase.Handle(Ct);
+            }
+        });
+        if (!loaded || draft is null)
+        {
+            return;
+        }
+
+        country = CountryCatalog.Find(draft.CountryCode);
+        isEmployee = draft.Type != WorkerType.Contractor;
+        // Posted values win (so a failed submit keeps what the user typed); otherwise show what is saved in the draft.
+        Basics ??= new() { Type = draft.Type?.ToString(), CountryCode = draft.CountryCode };
+        Person ??= new() { FirstName = draft.FirstName, LastName = draft.LastName, Email = draft.Email, JobTitle = draft.JobTitle, Department = draft.Department, ManagerWorkerId = draft.ManagerWorkerId?.ToString() };
+        Comp ??= new() { Amount = PeopleUi.Number(draft.CompensationAmount), Currency = draft.CompensationCurrency, PayBasis = draft.PayBasis?.ToString(), StartDate = Fmt.IsoDate(draft.StartDate) };
+        Terms ??= new() { ProbationDays = draft.ProbationDays?.ToString(), NoticePeriodDays = draft.NoticePeriodDays?.ToString(), PaidLeaveDays = draft.PaidLeaveDays?.ToString(), ScopeOfWork = draft.ScopeOfWork };
+    }
+
+    private Task SaveBasicsAsync() => SaveAsync(2, () => EditUseCase.BasicsAsync(new HireBasicsCommand(Id, PeopleUi.Enum<WorkerType>(Basics.Type), Basics.CountryCode), Ct));
+
+    private Task SavePersonAsync() => SaveAsync(3, () => EditUseCase.PersonAsync(new HirePersonCommand(Id, Person.FirstName, Person.LastName, Person.Email, Person.JobTitle, Person.Department, PeopleUi.Id(Person.ManagerWorkerId)), Ct));
+
+    private Task SaveCompensationAsync() => SaveAsync(4, () => EditUseCase.CompensationAsync(new HireCompensationCommand(Id, PeopleUi.Decimal(Comp.Amount), Comp.Currency, PeopleUi.Enum<PayBasis>(Comp.PayBasis), PeopleUi.Date(Comp.StartDate)), Ct));
+
+    private Task SaveTermsAsync() => SaveAsync(5, () => EditUseCase.TermsAsync(new HireTermsCommand(Id, PeopleUi.Int(Terms.ProbationDays), PeopleUi.Int(Terms.NoticePeriodDays), PeopleUi.Int(Terms.PaidLeaveDays), Terms.ScopeOfWork), Ct));
+
+    private async Task SaveAsync(int next, Func<Task> save)
+    {
+        if (await SubmitAsync(save))
+        {
+            Nav.NavigateTo($"/hire/{Id}?step={next}");
+        }
+    }
+
+    private async Task CompleteAsync()
+    {
+        HireCreated? created = null;
+        if (await SubmitAsync(async () => created = await CompleteUseCase.Handle(Id, Ct)))
+        {
+            RedirectWithFlash($"/people/{created!.WorkerId}", "Hire created. Review the agreement, then start onboarding.");
+        }
+    }
+
+    private sealed class BasicsInput
+    {
+        public string? Type { get; set; }
+        public string? CountryCode { get; set; }
+    }
+
+    private sealed class PersonInput
+    {
+        public string? FirstName { get; set; }
+        public string? LastName { get; set; }
+        public string? Email { get; set; }
+        public string? JobTitle { get; set; }
+        public string? Department { get; set; }
+        public string? ManagerWorkerId { get; set; }
+    }
+
+    private sealed class CompensationInput
+    {
+        public string? Amount { get; set; }
+        public string? Currency { get; set; }
+        public string? PayBasis { get; set; }
+        public string? StartDate { get; set; }
+    }
+
+    private sealed class TermsInput
+    {
+        public string? ProbationDays { get; set; }
+        public string? NoticePeriodDays { get; set; }
+        public string? PaidLeaveDays { get; set; }
+        public string? ScopeOfWork { get; set; }
+    }
+}

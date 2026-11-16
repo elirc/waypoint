@@ -1,0 +1,242 @@
+@page "/tools/cost-calculator"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.WorkersRead)]
+@inherits AppPage
+@inject CalculateCost CalculateUseCase
+@inject SaveQuote SaveUseCase
+@inject ListQuotes ListUseCase
+@inject GetQuote GetUseCase
+@inject ArchiveQuote ArchiveUseCase
+@inject StartHireDraft StartHireUseCase
+
+<PageHeader Title="Cost calculator" Subtitle="What it costs to employ someone through the Employer of Record: salary, employer contributions and the Waypoint fee." />
+
+<FormErrors Error="@Error" />
+
+<Card Title="Estimate an employment">
+    <form method="get" action="/tools/cost-calculator" class="form form-wide">
+        <div class="grid-2">
+            <Field Label="Country of work" For="country" Errors="FieldErrors" Key="countryCode">
+                <select id="country" name="country" required><CountryOptions Selected="@Country" /></select>
+            </Field>
+            <Field Label="Annual gross salary (local currency)" For="salary" Errors="FieldErrors" Key="annualGross" Hint="The amount in the employment contract, before tax, in the currency of the country of work.">
+                <input id="salary" name="salary" inputmode="decimal" value="@Salary" required />
+            </Field>
+            <Field Label="Show totals in" For="currency" Errors="FieldErrors" Key="billingCurrency" Hint="Defaults to your organization's billing currency.">
+                <select id="currency" name="currency">
+                    <option value="">Billing currency</option>
+                    <CurrencyOptions Selected="@Currency" />
+                </select>
+            </Field>
+            <Field Label="FX rate" For="rate" Errors="FieldErrors" Key="customFxRate" Optional="true" Hint="Units of the totals currency per 1 unit of local currency. Leave empty for the indicative rate.">
+                <input id="rate" name="rate" inputmode="decimal" value="@Rate" />
+            </Field>
+        </div>
+        <button type="submit" class="btn btn-primary">Calculate</button>
+    </form>
+</Card>
+
+@if (quote is not null)
+{
+    var e = quote.Estimate;
+    var converted = e.LocalCurrency != e.BillingCurrency;
+    <div class="stats">
+        <Stat Label="Total per month" Value="@Fmt.Money(e.TotalMonthlyBilling)" Hint="Employment cost + Waypoint fee" />
+        <Stat Label="Total per year" Value="@Fmt.Money(e.TotalAnnualBilling)" Hint="@($"in {e.BillingCurrency}")" />
+        <Stat Label="Employer contributions" Value="@Fmt.Percent(e.AnnualContributions.Amount / e.AnnualGross.Amount)" Hint="on top of gross salary" />
+    </div>
+
+    <Card Title="@($"Breakdown — {quote.CountryName}")" Flush="true">
+        <div class="table-wrap">
+            <table class="table">
+                <thead><tr><th>Item</th><th class="num">Per year (@e.LocalCurrency)</th><th class="num">Per month (@e.LocalCurrency)</th></tr></thead>
+                <tbody>
+                    <tr><td>Gross salary</td><td class="num">@Fmt.Money(e.AnnualGross)</td><td class="num">@Fmt.Money((e.AnnualGross / 12m).Rounded())</td></tr>
+                    @foreach (var line in e.Contributions)
+                    {
+                        <tr><td>@line.Name <span class="muted">(employer)</span></td><td class="num">@Fmt.Money(line.Amount)</td><td class="num">@Fmt.Money((line.Amount / 12m).Rounded())</td></tr>
+                    }
+                </tbody>
+                <tfoot>
+                    <tr><td>Total employment cost</td><td class="num">@Fmt.Money(e.AnnualEmploymentCost)</td><td class="num">@Fmt.Money(e.MonthlyEmploymentCost)</td></tr>
+                </tfoot>
+            </table>
+        </div>
+    </Card>
+
+    <Card Title="@($"What you pay, in {e.BillingCurrency}")">
+        <dl class="dl">
+            <dt>Employment cost</dt><dd>@Fmt.Money(e.MonthlyEmploymentCostBilling) per month · @Fmt.Money(e.AnnualEmploymentCostBilling) per year</dd>
+            <dt>Waypoint management fee</dt><dd>@Fmt.Money(e.MonthlyFee) per month · @Fmt.Money(e.AnnualFee) per year</dd>
+            <dt>Total</dt><dd><strong>@Fmt.Money(e.TotalMonthlyBilling) per month · @Fmt.Money(e.TotalAnnualBilling) per year</strong></dd>
+        </dl>
+        <div class="assumptions">
+            <h3>Assumptions</h3>
+            <ul>
+                @if (converted)
+                {
+                    <li>
+                        <strong>Exchange rate:</strong> 1 @e.LocalCurrency = @e.FxRate.ToString("0.########", System.Globalization.CultureInfo.InvariantCulture) @e.BillingCurrency
+                        @if (quote.FxIsCustom) { <span>(the rate you entered).</span> } else { <span>(indicative rate as of @Fmt.Date(quote.FxAsOf)).</span> }
+                        Invoices use the rate on the day each payroll is funded, so the @e.BillingCurrency amounts will move with the market.
+                    </li>
+                }
+                else
+                {
+                    <li><strong>Exchange rate:</strong> none needed — salary and totals are both in @e.LocalCurrency.</li>
+                }
+                <li><strong>Monthly figures</strong> are the annual amount divided by 12 and rounded, for budgeting.@if (e.SalaryInstalments > 12) { <span> In @quote.CountryName salary is customarily paid in @e.SalaryInstalments instalments, so actual monthly payroll is uneven.</span> }</li>
+                <li><strong>Contributions</strong> are simplified statutory estimates at today's rates and caps, not tax advice. Benefits, bonuses and equipment are not included.</li>
+                <li>@quote.CountryNotes</li>
+            </ul>
+        </div>
+    </Card>
+
+    @if (canManage)
+    {
+        <Card Title="Save this quote">
+            <form method="post" @formname="save-quote" @onsubmit="SaveAsync" class="toolbar">
+                <AntiforgeryToken />
+                <Field Label="Label" For="label" Errors="FieldErrors" Key="label" Hint="For example the role and city.">
+                    <input id="label" name="Save.Label" value="@Save.Label" maxlength="120" required />
+                </Field>
+                <button type="submit" class="btn btn-primary">Save quote</button>
+            </form>
+            <p class="hint">A saved quote keeps today's numbers and exchange rate, and can be turned into a hire later.</p>
+        </Card>
+    }
+}
+
+@if (saved is not null)
+{
+    <Card Title="@($"Saved quote — {saved.Label}")">
+        <dl class="dl">
+            <dt>Country</dt><dd>@saved.CountryName</dd>
+            <dt>Gross salary</dt><dd>@Fmt.Money(saved.AnnualGross) per year</dd>
+            <dt>Employer contributions</dt><dd>@Fmt.Money(saved.AnnualContributions) per year</dd>
+            @foreach (var line in saved.Lines)
+            {
+                <dt class="sub">@line.Name</dt><dd>@Fmt.Money(new Money(line.Amount, saved.AnnualGross.Currency))</dd>
+            }
+            <dt>Total employment cost</dt><dd>@Fmt.Money(saved.AnnualEmploymentCost) per year</dd>
+            <dt>Waypoint fee</dt><dd>@Fmt.Money(saved.MonthlyFee) per month</dd>
+            <dt>Total</dt><dd><strong>@Fmt.Money(saved.TotalMonthlyBilling) per month · @Fmt.Money(saved.TotalAnnualBilling) per year</strong></dd>
+            <dt>Exchange rate</dt><dd>1 @saved.AnnualGross.Currency = @saved.FxRate.ToString("0.########", System.Globalization.CultureInfo.InvariantCulture) @saved.BillingCurrency (@(saved.FxIsCustom ? "entered by hand" : $"indicative, as of {Fmt.Date(saved.FxAsOf)}"))</dd>
+            <dt>Saved</dt><dd>@Fmt.Date(saved.CreatedAt) by @saved.CreatedByName</dd>
+            <dt>Status</dt><dd><Badge Text="@Fmt.Label(saved.Status)" Tone="@PeopleUi.Tone(saved.Status)" /> @if (saved.ConvertedWorkerId is { } workerId) { <a href="/people/@workerId">Open the hire</a> }</dd>
+        </dl>
+        @if (saved.Status == QuoteStatus.Open)
+        {
+            <div class="toolbar section-gap">
+                <ActionForm Name="@($"hire-{saved.Id}")" Label="Start a hire from this quote" Class="btn-primary" OnSubmit="() => StartHireAsync(saved.Id)" />
+            </div>
+        }
+    </Card>
+}
+
+@if (quotes is not null)
+{
+    <Card Title="Saved quotes" Flush="true">
+        @if (quotes.TotalCount == 0)
+        {
+            <EmptyState Title="No saved quotes" Message="Calculate an estimate above and save it to compare options or start a hire later." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Quote</th><th>Country</th><th class="num">Gross salary</th><th class="num">Total per month</th><th>Status</th><th>Saved</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var item in quotes.Items)
+                        {
+                            <tr>
+                                <td><a href="/tools/cost-calculator?quote=@item.Id">@item.Label</a></td>
+                                <td>@item.CountryName</td>
+                                <td class="num">@Fmt.Money(item.AnnualGross)</td>
+                                <td class="num">@Fmt.Money(item.TotalMonthlyBilling)</td>
+                                <td><Badge Text="@Fmt.Label(item.Status)" Tone="@PeopleUi.Tone(item.Status)" /></td>
+                                <td>@Fmt.Date(item.CreatedAt)<br /><span class="muted">@item.CreatedByName</span></td>
+                                <td class="actions">
+                                    @if (item.Status == QuoteStatus.Open)
+                                    {
+                                        <ActionForm Name="@($"hire-row-{item.Id}")" Label="Start hire" OnSubmit="() => StartHireAsync(item.Id)" />
+                                        <ActionForm Name="@($"archive-{item.Id}")" Label="Archive" OnSubmit="() => ArchiveAsync(item.Id)" />
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="@quotes.Page" TotalPages="@quotes.TotalPages" TotalCount="@quotes.TotalCount" />
+}
+
+@code {
+    private CostQuoteDto? quote;
+    private QuoteDto? saved;
+    private PagedResult<QuoteDto>? quotes;
+    private bool canManage;
+
+    [SupplyParameterFromQuery(Name = "country")] private string? Country { get; set; }
+    [SupplyParameterFromQuery(Name = "salary")] private string? Salary { get; set; }
+    [SupplyParameterFromQuery(Name = "currency")] private string? Currency { get; set; }
+    [SupplyParameterFromQuery(Name = "rate")] private string? Rate { get; set; }
+    [SupplyParameterFromQuery(Name = "quote")] private string? QuoteText { get; set; }
+    [SupplyParameterFromQuery(Name = "page")] private int? PageNumber { get; set; }
+
+    [SupplyParameterFromForm(FormName = "save-quote")] private SaveInput Save { get; set; } = null!;
+
+    private CostQuery Query => new(Country, PeopleUi.Decimal(Salary), Currency, PeopleUi.Decimal(Rate));
+
+    protected override async Task OnInitializedAsync()
+    {
+        Save ??= new();
+        canManage = CurrentUser.Can(Permissions.WorkersManage);
+        if (!string.IsNullOrWhiteSpace(Country) || !string.IsNullOrWhiteSpace(Salary))
+        {
+            // The calculation is a GET (bookmarkable, shareable), so its validation errors are shown like a form's.
+            await SubmitAsync(async () => quote = await CalculateUseCase.Handle(Query, Ct));
+        }
+
+        if (canManage)
+        {
+            await LoadAsync(async () =>
+            {
+                saved = PeopleUi.Id(QuoteText) is { } id ? await GetUseCase.Handle(id, Ct) : null;
+                quotes = await ListUseCase.Handle(false, new PageRequest(PageNumber ?? 1, 10), Ct);
+            });
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        QuoteDto? created = null;
+        if (await SubmitAsync(async () => created = await SaveUseCase.Handle(new SaveQuoteCommand(Save.Label, Country, PeopleUi.Decimal(Salary), Currency, PeopleUi.Decimal(Rate)), Ct)))
+        {
+            RedirectWithFlash($"/tools/cost-calculator?quote={created!.Id}", "Quote saved.");
+        }
+    }
+
+    private async Task StartHireAsync(Guid quoteId)
+    {
+        var draftId = Guid.Empty;
+        if (await SubmitAsync(async () => draftId = await StartHireUseCase.Handle(quoteId, Ct)))
+        {
+            RedirectWithFlash($"/hire/{draftId}", "Hire started from the quote: country and salary are filled in.");
+        }
+    }
+
+    private async Task ArchiveAsync(Guid quoteId)
+    {
+        if (await SubmitAsync(() => ArchiveUseCase.Handle(quoteId, Ct)))
+        {
+            RedirectWithFlash("/tools/cost-calculator", "Quote archived.");
+        }
+    }
+
+    private sealed class SaveInput
+    {
+        public string? Label { get; set; }
+    }
+}

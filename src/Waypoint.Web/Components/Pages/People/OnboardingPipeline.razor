@@ -1,0 +1,162 @@
+@page "/onboarding"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.WorkersManage)]
+@inherits AppPage
+@inject ListOnboarding ListUseCase
+@inject ListWorkers WorkersUseCase
+@inject StartOnboarding StartUseCase
+@inject ResendWorkerInvitation ResendUseCase
+@inject ActivateWorker ActivateUseCase
+
+<PageHeader Title="Onboarding" Subtitle="Everyone being set up, soonest start date first, and what each person is waiting on." />
+
+<FormErrors Error="@Error" />
+@if (inviteLink is not null)
+{
+    <Alert Kind="success">
+        Invitation sent to @inviteFor. You can also share this single-use link (it expires in 7 days):
+        <code class="copyable">@inviteLink</code>
+    </Alert>
+}
+
+@if (pipeline is not null)
+{
+    <Card Title="In progress" Flush="true">
+        @if (pipeline.TotalCount == 0)
+        {
+            <EmptyState Title="Nobody is onboarding right now" Message="People appear here once you start their onboarding from a new hire." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Person</th><th>Start date</th><th>Progress</th><th>Waiting on</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var row in pipeline.Items)
+                        {
+                            <tr>
+                                <td>
+                                    <a href="/people/@row.WorkerId">@row.FullName</a><br />
+                                    <span class="muted">@row.JobTitle · @Fmt.Country(row.CountryCode)</span>
+                                </td>
+                                <td>@Fmt.Date(row.StartDate)</td>
+                                <td>
+                                    @row.Progress.Done of @row.Progress.Total<br />
+                                    @if (!row.HasLogin) { <Badge Text="Invitation pending" Tone="warning" /> }
+                                </td>
+                                <td>
+                                    @if (row.Progress.ReadyToActivate)
+                                    {
+                                        <Badge Text="Ready to activate" Tone="success" />
+                                    }
+                                    else if (!row.Progress.Started)
+                                    {
+                                        <span class="muted">No checklist</span>
+                                    }
+                                    else
+                                    {
+                                        <ul class="compact-list">
+                                            @foreach (var blocker in row.Progress.WaitingOn.Take(6))
+                                            {
+                                                <li>@blocker</li>
+                                            }
+                                            @if (row.Progress.WaitingOn.Count > 6) { <li class="muted">and @(row.Progress.WaitingOn.Count - 6) more</li> }
+                                        </ul>
+                                    }
+                                </td>
+                                <td class="actions">
+                                    @if (row.Progress.ReadyToActivate)
+                                    {
+                                        <ActionForm Name="@($"activate-{row.WorkerId}")" Label="Activate" Class="btn-primary" OnSubmit="() => ActivateAsync(row.WorkerId)" />
+                                    }
+                                    @if (!row.HasLogin)
+                                    {
+                                        <ActionForm Name="@($"resend-{row.WorkerId}")" Label="Resend invitation" OnSubmit="() => ResendAsync(row.WorkerId, row.FullName)" />
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="@pipeline.Page" TotalPages="@pipeline.TotalPages" TotalCount="@pipeline.TotalCount" />
+}
+
+@if (drafts is { TotalCount: > 0 })
+{
+    <Card Title="Hired, onboarding not started" Flush="true">
+        <div class="table-wrap">
+            <table class="table">
+                <thead><tr><th>Person</th><th>Planned start</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                <tbody>
+                    @foreach (var worker in drafts.Items)
+                    {
+                        <tr>
+                            <td><a href="/people/@worker.Id">@worker.FullName</a><br /><span class="muted">@worker.JobTitle · @Fmt.Country(worker.CountryCode)</span></td>
+                            <td>@Fmt.Date(worker.StartDate)</td>
+                            <td class="actions"><ActionForm Name="@($"start-{worker.Id}")" Label="Start onboarding" Class="btn-primary" OnSubmit="() => StartAsync(worker.Id, worker.FullName)" /></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (drafts.TotalCount > drafts.Items.Count)
+        {
+            <p class="card-body muted">Showing the first @drafts.Items.Count. <a href="/people?status=Draft">See all @drafts.TotalCount</a>.</p>
+        }
+    </Card>
+}
+
+@code {
+    private PagedResult<OnboardingRowDto>? pipeline;
+    private PagedResult<WorkerListItemDto>? drafts;
+    private string? inviteLink;
+    private string? inviteFor;
+
+    [SupplyParameterFromQuery(Name = "page")] private int? PageNumber { get; set; }
+
+    protected override Task OnInitializedAsync() => LoadAsync(LoadDataAsync);
+
+    private async Task LoadDataAsync()
+    {
+        pipeline = await ListUseCase.Handle(new PageRequest(PageNumber ?? 1), Ct);
+        drafts = await WorkersUseCase.Handle(new WorkerFilter(Status: WorkerStatus.Draft), new PageRequest(1, 10), Ct);
+    }
+
+    private async Task StartAsync(Guid workerId, string name)
+    {
+        OnboardingStarted? started = null;
+        if (await SubmitAsync(async () => started = await StartUseCase.Handle(workerId, Ct)))
+        {
+            if (started!.InvitationPath is null)
+            {
+                RedirectWithFlash("/onboarding", $"Onboarding started for {name}.");
+                return;
+            }
+
+            // Shown in this response only: the link is a credential and is never stored.
+            inviteLink = Nav.ToAbsoluteUri(started.InvitationPath).ToString();
+            inviteFor = name;
+            await LoadDataAsync();
+        }
+    }
+
+    private async Task ResendAsync(Guid workerId, string name)
+    {
+        string? path = null;
+        if (await SubmitAsync(async () => path = await ResendUseCase.Handle(workerId, Ct)))
+        {
+            inviteLink = Nav.ToAbsoluteUri(path!).ToString();
+            inviteFor = name;
+        }
+    }
+
+    private async Task ActivateAsync(Guid workerId)
+    {
+        if (await SubmitAsync(() => ActivateUseCase.Handle(workerId, Ct)))
+        {
+            RedirectWithFlash("/onboarding", "Worker activated.");
+        }
+    }
+}

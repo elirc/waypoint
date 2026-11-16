@@ -1,0 +1,76 @@
+@page "/contracts"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.ContractsManage)]
+@inherits AppPage
+@inject ListContracts ListUseCase
+
+<PageHeader Title="Contracts" Subtitle="Employment and contractor agreements, their versions and signatures." />
+
+<nav class="tabs" aria-label="Filter by status">
+    <a class="tab @(status is null ? "active" : null)" href="@Url(null)">All</a>
+    @foreach (var option in Enum.GetValues<ContractStatus>())
+    {
+        <a class="tab @(status == option ? "active" : null)" href="@Url(option)">@Fmt.Label(option)</a>
+    }
+</nav>
+
+<form method="get" action="/contracts" class="toolbar" role="search">
+    @if (status is not null)
+    {
+        <input type="hidden" name="status" value="@status" />
+    }
+    <div class="field">
+        <label for="search">Search</label>
+        <input id="search" name="search" type="search" value="@Search" maxlength="100" placeholder="Worker name or email" />
+    </div>
+    <button type="submit" class="btn">Search</button>
+</form>
+
+@if (contracts is not null)
+{
+    <Card Flush="true">
+        @if (contracts.TotalCount == 0)
+        {
+            <EmptyState Title="@(status is null && string.IsNullOrWhiteSpace(Search) ? "No agreements yet" : "No agreements match")" Message="An agreement is generated for every hire. Start one from the Hire page.">
+                <a class="btn" href="/hire">Go to Hire</a>
+            </EmptyState>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Worker</th><th>Agreement</th><th>Status</th><th>Version</th><th>Last change</th></tr></thead>
+                    <tbody>
+                        @foreach (var contract in contracts.Items)
+                        {
+                            <tr>
+                                <td><a href="/contracts/@contract.Id">@contract.WorkerName</a><br /><span class="muted">@Fmt.Country(contract.CountryCode)</span></td>
+                                <td>@PeopleUi.ContractKindLabel(contract.Kind)</td>
+                                <td><Badge Value="@contract.Status" /></td>
+                                <td>v@(contract.CurrentVersion) @if (contract.ActiveVersion > 0 && contract.ActiveVersion != contract.CurrentVersion) { <span class="muted">(v@(contract.ActiveVersion) in force)</span> }</td>
+                                <td>@Fmt.Date(contract.UpdatedAt)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="@contracts.Page" TotalPages="@contracts.TotalPages" TotalCount="@contracts.TotalCount" />
+}
+
+@code {
+    private PagedResult<ContractListItemDto>? contracts;
+    private ContractStatus? status;
+
+    [SupplyParameterFromQuery(Name = "status")] private string? StatusText { get; set; }
+    [SupplyParameterFromQuery(Name = "search")] private string? Search { get; set; }
+    [SupplyParameterFromQuery(Name = "page")] private int? PageNumber { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        status = PeopleUi.Enum<ContractStatus>(StatusText);
+        await LoadAsync(async () => contracts = await ListUseCase.Handle(new ContractFilter(status, Search), new PageRequest(PageNumber ?? 1), Ct));
+    }
+
+    private static string Url(ContractStatus? option) => option is null ? "/contracts" : $"/contracts?status={option}";
+}
