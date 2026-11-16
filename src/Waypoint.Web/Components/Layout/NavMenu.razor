@@ -1,0 +1,84 @@
+@inject ICurrentUser CurrentUser
+
+<nav class="nav" aria-label="Main">
+    @if (CurrentUser.IsAuthenticated)
+    {
+        @if (isStaff)
+        {
+            <div class="nav-section">Organization</div>
+            <NavLink class="nav-link" href="dashboard">Dashboard</NavLink>
+            @Item(Permissions.WorkersRead, "people", "People")
+            @Item(Permissions.WorkersManage, "hire", "Hire")
+            @Item(Permissions.WorkersManage, "onboarding", "Onboarding")
+            @Item(Permissions.ContractsManage, "contracts", "Contracts")
+            @Item(Permissions.ComplianceManage, "compliance", "Compliance")
+
+            @if (CurrentUser.Can(Permissions.PayrollRead) || CurrentUser.Can(Permissions.ContractorInvoicesRead) || CurrentUser.Can(Permissions.BillingRead))
+            {
+                <div class="nav-section">Pay</div>
+            }
+            @Item(Permissions.PayrollRead, "payroll", "Payroll")
+            @Item(Permissions.ContractorInvoicesRead, "contractor-invoices", "Contractor invoices")
+            @Item(Permissions.BillingRead, "billing", "Billing")
+
+            @if (CurrentUser.Can(Permissions.TimeOffApprove) || CurrentUser.Can(Permissions.ExpensesApprove) || CurrentUser.Can(Permissions.BenefitsManage) || CurrentUser.Can(Permissions.ReportsRead))
+            {
+                <div class="nav-section">Manage</div>
+            }
+            @Item(Permissions.TimeOffApprove, "time-off", "Time off")
+            @Item(Permissions.ExpensesApprove, "expenses", "Expenses")
+            @Item(Permissions.BenefitsManage, "benefits", "Benefits")
+            @Item(Permissions.ReportsRead, "reports", "Reports")
+
+            <div class="nav-section">Resources</div>
+            <NavLink class="nav-link" href="countries">Country guides</NavLink>
+            <NavLink class="nav-link" href="tools/cost-calculator">Cost calculator</NavLink>
+        }
+
+        @if (CurrentUser.WorkerId is not null)
+        {
+            <div class="nav-section">My workspace</div>
+            <NavLink class="nav-link" href="me" Match="NavLinkMatch.All">Home</NavLink>
+            <NavLink class="nav-link" href="me/profile">Profile &amp; contract</NavLink>
+            <NavLink class="nav-link" href="me/pay">Pay</NavLink>
+            <NavLink class="nav-link" href="me/time-off">Time off</NavLink>
+            <NavLink class="nav-link" href="me/expenses">Expenses</NavLink>
+            <NavLink class="nav-link" href="me/benefits">Benefits</NavLink>
+        }
+
+        @if (CurrentUser.Can(Permissions.OrgManage) || CurrentUser.Can(Permissions.TeamManage) || CurrentUser.Can(Permissions.IntegrationsManage) || CurrentUser.Can(Permissions.AuditRead))
+        {
+            <div class="nav-section">Settings</div>
+        }
+        @Item(Permissions.OrgManage, "settings/organization", "Organization")
+        @Item(Permissions.TeamManage, "settings/team", "Team")
+        @Item(Permissions.IntegrationsManage, "settings/api-keys", "API keys")
+        @Item(Permissions.IntegrationsManage, "settings/webhooks", "Webhooks")
+        @Item(Permissions.AuditRead, "settings/audit-log", "Audit log")
+
+        @if (CurrentUser.IsPlatformAdmin)
+        {
+            <div class="nav-section">Platform</div>
+            <NavLink class="nav-link" href="admin">Operations console</NavLink>
+        }
+    }
+</nav>
+
+@code {
+    private bool isStaff;
+
+    protected override void OnInitialized() => isStaff = CurrentUser.IsAuthenticated && CurrentUser.Role != OrgRole.Worker;
+
+    // Navigation only hides links; the page's [Authorize] and the use case's Require() are what actually protect data.
+    private RenderFragment Item(string permission, string href, string text) => builder =>
+    {
+        if (CurrentUser.Can(permission))
+        {
+            builder.OpenComponent<NavLink>(0);
+            builder.AddAttribute(1, "class", "nav-link");
+            builder.AddAttribute(2, "href", href);
+            builder.AddAttribute(3, "ChildContent", (RenderFragment)(b => b.AddContent(0, text)));
+            builder.CloseComponent();
+        }
+    };
+}

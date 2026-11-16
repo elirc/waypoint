@@ -1,0 +1,8 @@
+@foreach (var currency in Currencies.All.Order(StringComparer.Ordinal))
+{
+    <option value="@currency" selected="@(currency == Selected)">@currency — @Currencies.Name(currency)</option>
+}
+
+@code {
+    [Parameter] public string? Selected { get; set; }
+}

@@ -1,0 +1,72 @@
+@page "/account"
+@attribute [Authorize]
+@inherits AppPage
+@inject Waypoint.Application.Identity.ChangePassword ChangePasswordUseCase
+@inject Waypoint.Application.Identity.SwitchOrganization SwitchUseCase
+
+<PageHeader Title="Your account" Subtitle="@CurrentUser.Email" />
+
+<div class="grid-2">
+    <Card Title="Change password">
+        <FormErrors Error="@Error" />
+        <form method="post" @formname="change-password" @onsubmit="ChangePasswordAsync" class="form">
+            <AntiforgeryToken />
+            <Field Label="Current password" For="currentPassword" Errors="FieldErrors" Key="currentPassword">
+                <input id="currentPassword" name="Input.CurrentPassword" type="password" autocomplete="current-password" required />
+            </Field>
+            <Field Label="New password" For="newPassword" Errors="FieldErrors" Key="newPassword" Hint="At least 10 characters.">
+                <input id="newPassword" name="Input.NewPassword" type="password" autocomplete="new-password" required minlength="10" />
+            </Field>
+            <button type="submit" class="btn btn-primary">Update password</button>
+        </form>
+    </Card>
+
+    <Card Title="Organizations">
+        <ul class="plain-list">
+            @foreach (var choice in organizations)
+            {
+                <li>
+                    <span><strong>@choice.Name</strong> <span class="muted">· @Fmt.Label(choice.Role)</span></span>
+                    @if (choice.OrganizationId == CurrentUser.OrganizationId)
+                    {
+                        <Badge Text="Current" Tone="success" />
+                    }
+                    else
+                    {
+                        <form method="post" action="/auth/switch-organization/@choice.OrganizationId" class="inline">
+                            <AntiforgeryToken />
+                            <button type="submit" class="btn btn-sm">Switch</button>
+                        </form>
+                    }
+                </li>
+            }
+        </ul>
+    </Card>
+</div>
+
+@code {
+    private IReadOnlyList<Waypoint.Application.Identity.OrganizationChoice> organizations = [];
+
+    [SupplyParameterFromForm(FormName = "change-password")]
+    private PasswordInput Input { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Input ??= new();
+        await LoadAsync(async () => organizations = await SwitchUseCase.ListAsync(Ct));
+    }
+
+    private async Task ChangePasswordAsync()
+    {
+        if (await SubmitAsync(() => ChangePasswordUseCase.Handle(new(Input.CurrentPassword ?? "", Input.NewPassword ?? ""), Ct)))
+        {
+            RedirectWithFlash("/account", "Password updated.");
+        }
+    }
+
+    private sealed class PasswordInput
+    {
+        public string? CurrentPassword { get; set; }
+        public string? NewPassword { get; set; }
+    }
+}

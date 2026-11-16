@@ -1,0 +1,62 @@
+@page "/notifications"
+@attribute [Authorize]
+@inherits AppPage
+@inject Waypoint.Application.Platform.MyNotifications NotificationsUseCase
+
+<PageHeader Title="Notifications">
+    @if (result?.Items.Any(n => !n.IsRead) == true)
+    {
+        <ActionForm Name="mark-all-read" Label="Mark all as read" OnSubmit="MarkAllReadAsync" />
+    }
+</PageHeader>
+
+@if (result is not null)
+{
+    <Card Flush="true">
+        @if (result.Items.Count == 0)
+        {
+            <EmptyState Title="No notifications yet" Message="Approvals, payroll updates and reminders will show up here." />
+        }
+        else
+        {
+            <ul class="notification-list">
+                @foreach (var item in result.Items)
+                {
+                    <li class="@(item.IsRead ? null : "unread")">
+                        <div>
+                            @if (item.Link is not null)
+                            {
+                                <a href="@item.Link"><strong>@item.Title</strong></a>
+                            }
+                            else
+                            {
+                                <strong>@item.Title</strong>
+                            }
+                            <p>@item.Body</p>
+                        </div>
+                        <time class="muted">@Fmt.DateTime(item.CreatedAt)</time>
+                    </li>
+                }
+            </ul>
+        }
+    </Card>
+    <Pager Page="result.Page" TotalPages="result.TotalPages" TotalCount="result.TotalCount" />
+}
+
+@code {
+    private PagedResult<Waypoint.Application.Platform.NotificationDto>? result;
+
+    [SupplyParameterFromQuery]
+    private int? Page { get; set; }
+
+    protected override Task OnInitializedAsync() =>
+        LoadAsync(async () => result = await NotificationsUseCase.ListAsync(new PageRequest(Page ?? 1), Ct));
+
+    private async Task MarkAllReadAsync()
+    {
+        if (await SubmitAsync(() => NotificationsUseCase.MarkAllReadAsync(Ct)))
+        {
+            Nav.NavigateTo("/notifications");
+        }
+    }
+}

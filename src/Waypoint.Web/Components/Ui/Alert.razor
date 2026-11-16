@@ -1,0 +1,7 @@
+<div class="alert alert-@Kind" role="@(Kind == "danger" ? "alert" : "status")">@ChildContent</div>
+
+@code {
+    /// <summary>success | danger | warning | info</summary>
+    [Parameter] public string Kind { get; set; } = "info";
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

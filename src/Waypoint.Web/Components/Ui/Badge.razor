@@ -1,0 +1,18 @@
+<span class="badge badge-@tone">@text</span>
+
+@code {
+    private string tone = "neutral";
+    private string text = "";
+
+    /// <summary>Pass a status enum and the label + colour are derived (see Fmt.Tone), or pass Text/Tone explicitly.</summary>
+    [Parameter] public Enum? Value { get; set; }
+    [Parameter] public string? Text { get; set; }
+    /// <summary>success | warning | danger | neutral | info</summary>
+    [Parameter] public string? Tone { get; set; }
+
+    protected override void OnParametersSet()
+    {
+        text = Text ?? (Value is null ? "" : Fmt.Label(Value));
+        tone = Tone ?? (Value is null ? "neutral" : Fmt.Tone(Value));
+    }
+}

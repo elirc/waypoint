@@ -1,0 +1,54 @@
+@page "/login"
+@layout AuthLayout
+@attribute [AllowAnonymous]
+@inherits AppPage
+@inject Waypoint.Application.Identity.SignIn SignInUseCase
+
+<PageTitle>Sign in · Waypoint</PageTitle>
+<h1 tabindex="-1">Sign in</h1>
+<FormErrors Error="@Error" />
+<form method="post" @formname="login" @onsubmit="SignInAsync" class="form">
+    <AntiforgeryToken />
+    <Field Label="Email" For="email">
+        <input id="email" name="Input.Email" type="email" value="@Input.Email" autocomplete="username" required autofocus />
+    </Field>
+    <Field Label="Password" For="password">
+        <input id="password" name="Input.Password" type="password" autocomplete="current-password" required />
+    </Field>
+    <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+</form>
+<p class="auth-alt">New to Waypoint? <a href="/register">Create an organization</a></p>
+
+@code {
+    [SupplyParameterFromForm(FormName = "login")]
+    private LoginInput Input { get; set; } = null!;
+
+    [SupplyParameterFromQuery]
+    private string? ReturnUrl { get; set; }
+
+    protected override void OnInitialized() => Input ??= new();
+
+    private async Task SignInAsync()
+    {
+        var session = await SignInUseCase.Handle(new(Input.Email ?? "", Input.Password ?? ""), Ct);
+        if (session is null)
+        {
+            // One message for every failure mode: do not reveal whether the account exists or is locked.
+            Error = "That email and password do not match, or the account is temporarily locked.";
+            return;
+        }
+
+        await SessionCookies.SignInAsync(HttpContext!, session);
+        Nav.NavigateTo(IsLocal(ReturnUrl) ? ReturnUrl! : "/");
+    }
+
+    // Open-redirect guard: only same-site, path-only return URLs are honoured.
+    private static bool IsLocal(string? url) =>
+        !string.IsNullOrEmpty(url) && url[0] == '/' && (url.Length == 1 || (url[1] != '/' && url[1] != '\\'));
+
+    private sealed class LoginInput
+    {
+        public string? Email { get; set; }
+        public string? Password { get; set; }
+    }
+}

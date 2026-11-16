@@ -1,0 +1,9 @@
+@if (!string.IsNullOrEmpty(Error))
+{
+    <div class="alert alert-danger" role="alert">@Error</div>
+}
+
+@code {
+    /// <summary>Bind to <c>Error</c> from AppPage.</summary>
+    [Parameter] public string? Error { get; set; }
+}

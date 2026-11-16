@@ -1,0 +1,42 @@
+@page "/me"
+@attribute [Authorize(Policy = Policies.WorkerPortal)]
+@inherits AppPage
+@inject Waypoint.Application.Platform.GetDashboard DashboardUseCase
+
+<PageHeader Title="@($"Hello, {CurrentUser.DisplayName.Split(' ')[0]}")" Subtitle="Your pay, time off and documents in one place." />
+
+@if (dashboard is not null)
+{
+    @if (dashboard.Stats.Count > 0)
+    {
+        <div class="stats">
+            @foreach (var stat in dashboard.Stats)
+            {
+                <Stat Label="@stat.Label" Value="@stat.Value" Hint="@stat.Hint" Link="@stat.Link" />
+            }
+        </div>
+    }
+
+    <Card Title="To do">
+        @if (dashboard.Actions.Count == 0)
+        {
+            <EmptyState Title="Nothing to do right now" Message="Tasks such as signing your contract or uploading documents appear here." />
+        }
+        else
+        {
+            <ul class="action-list">
+                @foreach (var action in dashboard.Actions)
+                {
+                    <li><a href="@action.Link">@action.Title</a> @if (action.Count > 1) { <span class="count">@action.Count</span> }</li>
+                }
+            </ul>
+        }
+    </Card>
+}
+
+@code {
+    private Waypoint.Application.Platform.DashboardDto? dashboard;
+
+    protected override Task OnInitializedAsync() =>
+        LoadAsync(async () => dashboard = await DashboardUseCase.Handle(DashboardAudience.Worker, Ct));
+}

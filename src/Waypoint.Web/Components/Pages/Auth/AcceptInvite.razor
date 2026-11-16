@@ -1,0 +1,58 @@
+@page "/accept-invite/{Token}"
+@layout AuthLayout
+@attribute [AllowAnonymous]
+@inherits AppPage
+@inject Waypoint.Application.Identity.AcceptInvitation AcceptUseCase
+
+<PageTitle>Accept invitation · Waypoint</PageTitle>
+@if (preview is null)
+{
+    <h1 tabindex="-1">Invitation not available</h1>
+    <p class="muted">This invitation link has expired, was revoked or has already been used. Ask the person who invited you for a new one.</p>
+    <a class="btn" href="/login">Go to sign in</a>
+}
+else
+{
+    <h1 tabindex="-1">Join @preview.OrganizationName</h1>
+    <p class="muted">You were invited as <strong>@preview.Email</strong> (@Fmt.Label(preview.Role)).</p>
+    <FormErrors Error="@Error" />
+    <form method="post" @formname="accept" @onsubmit="AcceptAsync" class="form">
+        <AntiforgeryToken />
+        <Field Label="@(preview.AccountExists ? "Your Waypoint password" : "Choose a password")" For="password" Errors="FieldErrors" Key="password"
+               Hint="@(preview.AccountExists ? "You already have a Waypoint account with this email." : "At least 10 characters.")">
+            <input id="password" name="Input.Password" type="password" autocomplete="@(preview.AccountExists ? "current-password" : "new-password")" required />
+        </Field>
+        <button type="submit" class="btn btn-primary btn-block">Accept invitation</button>
+    </form>
+}
+
+@code {
+    private Waypoint.Application.Identity.InvitationPreview? preview;
+
+    [Parameter]
+    public string Token { get; set; } = "";
+
+    [SupplyParameterFromForm(FormName = "accept")]
+    private AcceptInput Input { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Input ??= new();
+        preview = await AcceptUseCase.PreviewAsync(Token, Ct);
+    }
+
+    private async Task AcceptAsync()
+    {
+        Waypoint.Application.Identity.SessionIdentity? session = null;
+        if (await SubmitAsync(async () => session = await AcceptUseCase.Handle(new(Token, Input.Password ?? ""), Ct)))
+        {
+            await SessionCookies.SignInAsync(HttpContext!, session!);
+            RedirectWithFlash("/", "Invitation accepted. Welcome aboard.");
+        }
+    }
+
+    private sealed class AcceptInput
+    {
+        public string? Password { get; set; }
+    }
+}

@@ -1,0 +1,13 @@
+<form method="post" @formname="@Name" @onsubmit="OnSubmit" class="inline">
+    <AntiforgeryToken />
+    <button type="submit" class="btn btn-sm @Class">@Label</button>
+</form>
+
+@code {
+    /// <summary>Must be unique on the page — include the row id, e.g. <c>$"approve-{item.Id}"</c>.</summary>
+    [Parameter, EditorRequired] public string Name { get; set; } = "";
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    /// <summary>e.g. btn-primary, btn-danger.</summary>
+    [Parameter] public string? Class { get; set; }
+    [Parameter] public EventCallback OnSubmit { get; set; }
+}

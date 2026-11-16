@@ -1,0 +1,20 @@
+<option value="">Choose a country…</option>
+@foreach (var country in Countries)
+{
+    <option value="@country.Code" selected="@(country.Code == Selected)">@country.Name</option>
+}
+
+@code {
+    /// <summary>Where a client company can be headquartered — wider than the EOR-supported list.</summary>
+    private static readonly (string Code, string Name)[] Countries =
+    [
+        ("AU", "Australia"), ("AT", "Austria"), ("BE", "Belgium"), ("BR", "Brazil"), ("CA", "Canada"), ("CH", "Switzerland"),
+        ("DE", "Germany"), ("DK", "Denmark"), ("ES", "Spain"), ("FI", "Finland"), ("FR", "France"), ("GB", "United Kingdom"),
+        ("IE", "Ireland"), ("IL", "Israel"), ("IN", "India"), ("IT", "Italy"), ("JP", "Japan"), ("KR", "South Korea"),
+        ("MX", "Mexico"), ("NG", "Nigeria"), ("NL", "Netherlands"), ("NO", "Norway"), ("NZ", "New Zealand"), ("PH", "Philippines"),
+        ("PL", "Poland"), ("PT", "Portugal"), ("SE", "Sweden"), ("SG", "Singapore"), ("AE", "United Arab Emirates"),
+        ("US", "United States"), ("ZA", "South Africa"),
+    ];
+
+    [Parameter] public string? Selected { get; set; }
+}

@@ -1,0 +1,111 @@
+@page "/settings/api-keys"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.IntegrationsManage)]
+@inherits AppPage
+@using Waypoint.Application.Identity
+@inject ManageApiKeys KeysUseCase
+
+<PageHeader Title="API keys" Subtitle="Machine credentials for the Waypoint API (/api/v1). A key acts with the role you give it." />
+
+<FormErrors Error="@Error" />
+@if (newToken is not null)
+{
+    <Alert Kind="success">
+        Copy this key now — it is shown only once and cannot be recovered:
+        <code class="copyable">@newToken</code>
+    </Alert>
+}
+
+<Card Title="Keys" Flush="true">
+    @if (keys.Count == 0)
+    {
+        <EmptyState Title="No API keys yet" Message="Create a key to connect payroll exports, HRIS sync or your own tooling." />
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="table">
+                <thead><tr><th>Name</th><th>Key</th><th>Acts as</th><th>Created</th><th>Last used</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                <tbody>
+                    @foreach (var key in keys)
+                    {
+                        <tr>
+                            <td>@key.Name</td>
+                            <td><code>@key.DisplayPrefix…</code></td>
+                            <td>@Fmt.Label(key.Role)</td>
+                            <td>@Fmt.Date(key.CreatedAt)</td>
+                            <td>@Fmt.DateTime(key.LastUsedAt)</td>
+                            <td><Badge Text="@(key.RevokedAt is null ? "Active" : "Revoked")" Tone="@(key.RevokedAt is null ? "success" : "neutral")" /></td>
+                            <td class="actions">
+                                @if (key.RevokedAt is null)
+                                {
+                                    <ActionForm Name="@($"revoke-{key.Id}")" Label="Revoke" Class="btn-danger" OnSubmit="() => RevokeAsync(key.Id)" />
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</Card>
+
+<Card Title="Create a key">
+    <form method="post" @formname="create-key" @onsubmit="CreateAsync" class="form form-wide">
+        <AntiforgeryToken />
+        <div class="grid-2">
+            <Field Label="Name" For="name" Errors="FieldErrors" Key="name" Hint="What will use this key, e.g. “HRIS sync”.">
+                <input id="name" name="Input.Name" value="@Input.Name" required maxlength="80" />
+            </Field>
+            <Field Label="Acts as" For="role" Errors="FieldErrors" Key="role" Hint="Grant the least powerful role that works.">
+                <select id="role" name="Input.Role">
+                    @foreach (var role in KeyRoles)
+                    {
+                        <option value="@role" selected="@(role == Input.Role)">@Fmt.Label(role)</option>
+                    }
+                </select>
+            </Field>
+        </div>
+        <button type="submit" class="btn btn-primary">Create key</button>
+    </form>
+</Card>
+
+@code {
+    private static readonly OrgRole[] KeyRoles = [OrgRole.HrManager, OrgRole.FinanceManager, OrgRole.PeopleManager, OrgRole.Admin];
+
+    private IReadOnlyList<ApiKeyDto> keys = [];
+    private string? newToken;
+
+    [SupplyParameterFromForm(FormName = "create-key")]
+    private KeyInput Input { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Input ??= new();
+        await LoadAsync(async () => keys = await KeysUseCase.ListAsync(Ct));
+    }
+
+    private async Task CreateAsync()
+    {
+        ApiKeyCreated? created = null;
+        if (await SubmitAsync(async () => created = await KeysUseCase.CreateAsync(new(Input.Name ?? "", Input.Role), Ct)))
+        {
+            newToken = created!.Token;
+            Input = new();
+            keys = await KeysUseCase.ListAsync(Ct);
+        }
+    }
+
+    private async Task RevokeAsync(Guid id)
+    {
+        if (await SubmitAsync(() => KeysUseCase.RevokeAsync(id, Ct)))
+        {
+            RedirectWithFlash("/settings/api-keys", "API key revoked.");
+        }
+    }
+
+    private sealed class KeyInput
+    {
+        public string? Name { get; set; }
+        public OrgRole Role { get; set; } = OrgRole.HrManager;
+    }
+}

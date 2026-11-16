@@ -1,0 +1,47 @@
+@page "/dashboard"
+@attribute [Authorize(Policy = Policies.Staff)]
+@inherits AppPage
+@inject Waypoint.Application.Platform.GetDashboard DashboardUseCase
+
+<PageHeader Title="Dashboard" Subtitle="@($"Welcome back, {CurrentUser.DisplayName}.")">
+    @if (CurrentUser.Can(Permissions.WorkersManage))
+    {
+        <a class="btn btn-primary" href="/hire">Hire someone</a>
+    }
+</PageHeader>
+
+@if (dashboard is not null)
+{
+    @if (dashboard.Stats.Count > 0)
+    {
+        <div class="stats">
+            @foreach (var stat in dashboard.Stats)
+            {
+                <Stat Label="@stat.Label" Value="@stat.Value" Hint="@stat.Hint" Link="@stat.Link" />
+            }
+        </div>
+    }
+
+    <Card Title="Needs your attention">
+        @if (dashboard.Actions.Count == 0)
+        {
+            <EmptyState Title="You are all caught up" Message="Approvals and to-dos from across Waypoint appear here." />
+        }
+        else
+        {
+            <ul class="action-list">
+                @foreach (var action in dashboard.Actions)
+                {
+                    <li><a href="@action.Link">@action.Title</a> @if (action.Count > 1) { <span class="count">@action.Count</span> }</li>
+                }
+            </ul>
+        }
+    </Card>
+}
+
+@code {
+    private Waypoint.Application.Platform.DashboardDto? dashboard;
+
+    protected override Task OnInitializedAsync() =>
+        LoadAsync(async () => dashboard = await DashboardUseCase.Handle(DashboardAudience.Organization, Ct));
+}

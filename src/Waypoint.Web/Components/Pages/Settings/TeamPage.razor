@@ -1,0 +1,187 @@
+@page "/settings/team"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.TeamManage)]
+@inherits AppPage
+@using Waypoint.Application.Identity
+@inject ListTeam ListUseCase
+@inject InviteMember InviteUseCase
+@inject RevokeInvitation RevokeUseCase
+@inject ChangeMemberRole ChangeRoleUseCase
+@inject RemoveMember RemoveUseCase
+
+@* REFERENCE PAGE — copy this shape: load in OnInitializedAsync, one named form per action, SubmitAsync + RedirectWithFlash. *@
+
+<PageHeader Title="Team" Subtitle="People who administer this organization. Employees and contractors are managed under People." />
+
+<FormErrors Error="@Error" />
+@if (inviteLink is not null)
+{
+    <Alert Kind="success">
+        Invitation created. We emailed the link; you can also share it directly (it works once and expires in 7 days):
+        <code class="copyable">@inviteLink</code>
+    </Alert>
+}
+
+@if (team is not null)
+{
+    <Card Title="Members" Flush="true">
+        <div class="table-wrap">
+            <table class="table">
+                <thead>
+                    <tr><th>Name</th><th>Email</th><th>Role</th><th>Last sign-in</th><th><span class="sr-only">Actions</span></th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var member in team.Members)
+                    {
+                        var editable = member.Role != OrgRole.Owner && member.UserId != CurrentUser.UserId;
+                        <tr>
+                            <td>@member.FullName</td>
+                            <td>@member.Email</td>
+                            <td>
+                                @if (editable)
+                                {
+                                    <form method="post" @formname="@($"role-{member.MembershipId}")" @onsubmit="() => ChangeRoleAsync(member.MembershipId)" class="inline">
+                                        <AntiforgeryToken />
+                                        <label class="sr-only" for="@($"role-{member.MembershipId}")">Role for @member.FullName</label>
+                                        <select id="@($"role-{member.MembershipId}")" name="RoleChange.Role">
+                                            @foreach (var role in AssignableRoles)
+                                            {
+                                                <option value="@role" selected="@(role == member.Role)">@Fmt.Label(role)</option>
+                                            }
+                                        </select>
+                                        <button type="submit" class="btn btn-sm">Update</button>
+                                    </form>
+                                }
+                                else
+                                {
+                                    <Badge Text="@Fmt.Label(member.Role)" Tone="info" />
+                                }
+                            </td>
+                            <td>@Fmt.DateTime(member.LastLoginAt)</td>
+                            <td class="actions">
+                                @if (editable)
+                                {
+                                    <ActionForm Name="@($"remove-{member.MembershipId}")" Label="Remove" Class="btn-danger" OnSubmit="() => RemoveAsync(member.MembershipId)" />
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </Card>
+
+    @if (team.Invitations.Count > 0)
+    {
+        <Card Title="Pending invitations" Flush="true">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Expires</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var invitation in team.Invitations)
+                        {
+                            <tr>
+                                <td>@invitation.FullName</td>
+                                <td>@invitation.Email</td>
+                                <td>@Fmt.Label(invitation.Role)</td>
+                                <td>@Fmt.Date(invitation.ExpiresAt)</td>
+                                <td class="actions"><ActionForm Name="@($"revoke-{invitation.Id}")" Label="Revoke" OnSubmit="() => RevokeAsync(invitation.Id)" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </Card>
+    }
+
+    <Card Title="Invite a colleague">
+        <form method="post" @formname="invite" @onsubmit="InviteAsync" class="form form-wide">
+            <AntiforgeryToken />
+            <div class="grid-3">
+                <Field Label="Full name" For="fullName" Errors="FieldErrors" Key="fullName">
+                    <input id="fullName" name="Invite.FullName" value="@Invite.FullName" required maxlength="120" />
+                </Field>
+                <Field Label="Email" For="email" Errors="FieldErrors" Key="email">
+                    <input id="email" name="Invite.Email" type="email" value="@Invite.Email" required />
+                </Field>
+                <Field Label="Role" For="role" Errors="FieldErrors" Key="role">
+                    <select id="role" name="Invite.Role">
+                        @foreach (var role in AssignableRoles)
+                        {
+                            <option value="@role" selected="@(role == Invite.Role)">@Fmt.Label(role)</option>
+                        }
+                    </select>
+                </Field>
+            </div>
+            <button type="submit" class="btn btn-primary">Send invitation</button>
+        </form>
+    </Card>
+}
+
+@code {
+    private static readonly OrgRole[] AssignableRoles = [OrgRole.Admin, OrgRole.HrManager, OrgRole.FinanceManager, OrgRole.PeopleManager];
+
+    private TeamDto? team;
+    private string? inviteLink;
+
+    [SupplyParameterFromForm(FormName = "invite")]
+    private InviteInput Invite { get; set; } = null!;
+
+    // No FormName: bound for whichever "role-…" form was posted.
+    [SupplyParameterFromForm]
+    private RoleInput RoleChange { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Invite ??= new();
+        RoleChange ??= new();
+        await LoadAsync(async () => team = await ListUseCase.Handle(Ct));
+    }
+
+    private async Task InviteAsync()
+    {
+        InvitationCreated? created = null;
+        if (await SubmitAsync(async () => created = await InviteUseCase.Handle(new(Invite.Email ?? "", Invite.FullName ?? "", Invite.Role), Ct)))
+        {
+            // No redirect here on purpose: the single-use link must be shown in this response and never stored.
+            inviteLink = Nav.ToAbsoluteUri(created!.AcceptPath).ToString();
+            Invite = new();
+            team = await ListUseCase.Handle(Ct);
+        }
+    }
+
+    private async Task ChangeRoleAsync(Guid membershipId)
+    {
+        if (await SubmitAsync(() => ChangeRoleUseCase.Handle(new(membershipId, RoleChange.Role), Ct)))
+        {
+            RedirectWithFlash("/settings/team", "Role updated.");
+        }
+    }
+
+    private async Task RemoveAsync(Guid membershipId)
+    {
+        if (await SubmitAsync(() => RemoveUseCase.Handle(membershipId, Ct)))
+        {
+            RedirectWithFlash("/settings/team", "Member removed.");
+        }
+    }
+
+    private async Task RevokeAsync(Guid invitationId)
+    {
+        if (await SubmitAsync(() => RevokeUseCase.Handle(invitationId, Ct)))
+        {
+            RedirectWithFlash("/settings/team", "Invitation revoked.");
+        }
+    }
+
+    private sealed class InviteInput
+    {
+        public string? FullName { get; set; }
+        public string? Email { get; set; }
+        public OrgRole Role { get; set; } = OrgRole.HrManager;
+    }
+
+    private sealed class RoleInput
+    {
+        public OrgRole Role { get; set; }
+    }
+}

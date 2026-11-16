@@ -1,0 +1,25 @@
+@inject NavigationManager Nav
+
+@if (TotalPages > 1)
+{
+    <nav class="pager" aria-label="Pagination">
+        @if (Page > 1)
+        {
+            <a class="btn btn-sm" href="@Url(Page - 1)">← Previous</a>
+        }
+        <span class="muted">Page @Page of @TotalPages · @TotalCount items</span>
+        @if (Page < TotalPages)
+        {
+            <a class="btn btn-sm" href="@Url(Page + 1)">Next →</a>
+        }
+    </nav>
+}
+
+@code {
+    [Parameter, EditorRequired] public int Page { get; set; }
+    [Parameter, EditorRequired] public int TotalPages { get; set; }
+    [Parameter] public int TotalCount { get; set; }
+
+    // Keeps every other query-string filter and only swaps ?page=.
+    private string Url(int page) => Nav.GetUriWithQueryParameter("page", page);
+}

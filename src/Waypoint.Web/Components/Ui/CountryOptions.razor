@@ -1,0 +1,10 @@
+<option value="">Choose a country…</option>
+@foreach (var country in CountryCatalog.All)
+{
+    <option value="@country.Code" selected="@(country.Code == Selected)">@country.Name</option>
+}
+
+@code {
+    /// <summary>Options for a &lt;select&gt; of EOR-supported countries.</summary>
+    [Parameter] public string? Selected { get; set; }
+}

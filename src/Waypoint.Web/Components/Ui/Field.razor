@@ -1,0 +1,30 @@
+<div class="field @(messages.Length > 0 ? "field-invalid" : null)">
+    <label for="@For">@Label @if (Optional) { <span class="muted">(optional)</span> }</label>
+    @ChildContent
+    @if (Hint is not null)
+    {
+        <p class="hint">@Hint</p>
+    }
+    @foreach (var message in messages)
+    {
+        <p class="field-error">@message</p>
+    }
+</div>
+
+@code {
+    private string[] messages = [];
+
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    /// <summary>The id of the input inside, so the label is clickable and announced.</summary>
+    [Parameter, EditorRequired] public string For { get; set; } = "";
+    /// <summary>Bind to <c>FieldErrors</c> from AppPage.</summary>
+    [Parameter] public IReadOnlyDictionary<string, string[]>? Errors { get; set; }
+    /// <summary>The camelCase command property this field maps to (the key in the validation errors).</summary>
+    [Parameter] public string? Key { get; set; }
+    [Parameter] public string? Hint { get; set; }
+    [Parameter] public bool Optional { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    protected override void OnParametersSet() =>
+        messages = Key is not null && Errors is not null && Errors.TryGetValue(Key, out var found) ? found : [];
+}

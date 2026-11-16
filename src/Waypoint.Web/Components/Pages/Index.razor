@@ -1,0 +1,8 @@
+@page "/"
+@attribute [Authorize]
+@inherits AppPage
+
+@code {
+    protected override void OnInitialized() =>
+        Nav.NavigateTo(CurrentUser.Role == OrgRole.Worker ? "/me" : "/dashboard");
+}

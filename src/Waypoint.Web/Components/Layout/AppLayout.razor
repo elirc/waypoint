@@ -1,0 +1,67 @@
+@inherits LayoutComponentBase
+@inject ICurrentUser CurrentUser
+@inject Waypoint.Web.Infrastructure.Flash Flash
+@inject IServiceScopeFactory ScopeFactory
+
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="shell">
+    <input type="checkbox" id="nav-toggle" class="nav-toggle" aria-hidden="true" />
+    <aside class="sidebar">
+        <a class="brand" href="/"><Logo /> Waypoint</a>
+        <NavMenu />
+    </aside>
+    <div class="main">
+        <header class="topbar">
+            <label for="nav-toggle" class="nav-button" aria-label="Toggle navigation">☰</label>
+            <span class="org-name">@organizationName</span>
+            <span class="spacer"></span>
+            @if (CurrentUser.IsAuthenticated)
+            {
+                <a class="topbar-link" href="/notifications">
+                    Notifications
+                    @if (unread > 0)
+                    {
+                        <span class="count" aria-label="@unread unread">@unread</span>
+                    }
+                </a>
+                <a class="topbar-link" href="/account">@CurrentUser.DisplayName</a>
+                <form method="post" action="/auth/logout" class="inline">
+                    <AntiforgeryToken />
+                    <button type="submit" class="btn btn-ghost btn-sm">Sign out</button>
+                </form>
+            }
+        </header>
+        <main id="main" class="content">
+            @if (Flash.Current is { } message)
+            {
+                <div class="alert alert-success" role="status">@message</div>
+            }
+            @Body
+        </main>
+    </div>
+</div>
+
+@code {
+    private int unread;
+    private string organizationName = "";
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? AuthState { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthState is not null)
+        {
+            var state = await AuthState;
+            organizationName = state.User.FindFirst(WaypointClaims.OrganizationName)?.Value ?? "";
+        }
+
+        if (CurrentUser.IsAuthenticated)
+        {
+            // Own DI scope = own DbContext. The layout and the page initialise concurrently; if both awaited
+            // queries on the request's single DbContext, EF would fail intermittently ("Connection is not open").
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            unread = await scope.ServiceProvider.GetRequiredService<Waypoint.Application.Platform.MyNotifications>().CountUnreadAsync(CancellationToken.None);
+        }
+    }
+}

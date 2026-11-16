@@ -1,0 +1,22 @@
+@page "/error"
+@attribute [AllowAnonymous]
+@layout AuthLayout
+
+<PageTitle>Something went wrong · Waypoint</PageTitle>
+<h1 tabindex="-1">Something went wrong</h1>
+<p class="muted">The problem has been logged. Try again, and contact support if it keeps happening.</p>
+@if (requestId is not null)
+{
+    <p class="hint">Reference: <code>@requestId</code></p>
+}
+<a class="btn btn-primary" href="/">Go home</a>
+
+@code {
+    private string? requestId;
+
+    [CascadingParameter]
+    private HttpContext? HttpContext { get; set; }
+
+    protected override void OnInitialized() =>
+        requestId = System.Diagnostics.Activity.Current?.Id ?? HttpContext?.TraceIdentifier;
+}

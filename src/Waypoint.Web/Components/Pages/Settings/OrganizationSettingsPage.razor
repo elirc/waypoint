@@ -1,0 +1,83 @@
+@page "/settings/organization"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.OrgManage)]
+@inherits AppPage
+@inject Waypoint.Application.Identity.OrganizationSettings SettingsUseCase
+
+<PageHeader Title="Organization" Subtitle="Legal and billing details used on contracts and invoices." />
+
+@if (Input is not null)
+{
+    <Card>
+        <FormErrors Error="@Error" />
+        <form method="post" @formname="organization" @onsubmit="SaveAsync" class="form form-wide">
+            <AntiforgeryToken />
+            <div class="grid-2">
+                <Field Label="Name" For="name" Errors="FieldErrors" Key="name">
+                    <input id="name" name="Input.Name" value="@Input.Name" required maxlength="120" />
+                </Field>
+                <Field Label="Legal name" For="legalName" Errors="FieldErrors" Key="legalName">
+                    <input id="legalName" name="Input.LegalName" value="@Input.LegalName" required maxlength="200" />
+                </Field>
+                <Field Label="Headquarters" For="countryCode" Errors="FieldErrors" Key="countryCode">
+                    <select id="countryCode" name="Input.CountryCode" required><HqCountryOptions Selected="@Input.CountryCode" /></select>
+                </Field>
+                <Field Label="Billing currency" For="billingCurrency" Errors="FieldErrors" Key="billingCurrency">
+                    <select id="billingCurrency" name="Input.BillingCurrency"><CurrencyOptions Selected="@Input.BillingCurrency" /></select>
+                </Field>
+                <Field Label="Billing email" For="billingEmail" Errors="FieldErrors" Key="billingEmail" Optional="true">
+                    <input id="billingEmail" name="Input.BillingEmail" type="email" value="@Input.BillingEmail" />
+                </Field>
+                <Field Label="Tax ID" For="taxId" Errors="FieldErrors" Key="taxId" Optional="true">
+                    <input id="taxId" name="Input.TaxId" value="@Input.TaxId" maxlength="60" />
+                </Field>
+            </div>
+            <Field Label="Registered address" For="address" Errors="FieldErrors" Key="address" Optional="true">
+                <textarea id="address" name="Input.Address" rows="3" maxlength="500">@Input.Address</textarea>
+            </Field>
+            <button type="submit" class="btn btn-primary">Save changes</button>
+        </form>
+    </Card>
+}
+
+@code {
+    [SupplyParameterFromForm(FormName = "organization")]
+    private OrganizationInput? Input { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        // On POST the framework has already bound Input from the form; only load from the database on GET.
+        if (Input is null)
+        {
+            await LoadAsync(async () =>
+            {
+                var o = await SettingsUseCase.GetAsync(Ct);
+                Input = new OrganizationInput
+                {
+                    Name = o.Name, LegalName = o.LegalName, CountryCode = o.CountryCode, BillingCurrency = o.BillingCurrency,
+                    BillingEmail = o.BillingEmail, TaxId = o.TaxId, Address = o.Address,
+                };
+            });
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        var input = Input!;
+        if (await SubmitAsync(() => SettingsUseCase.UpdateAsync(
+                new(input.Name ?? "", input.LegalName ?? "", input.CountryCode ?? "", input.BillingCurrency ?? "", input.BillingEmail, input.TaxId, input.Address), Ct)))
+        {
+            RedirectWithFlash("/settings/organization", "Organization details saved.");
+        }
+    }
+
+    private sealed class OrganizationInput
+    {
+        public string? Name { get; set; }
+        public string? LegalName { get; set; }
+        public string? CountryCode { get; set; }
+        public string? BillingCurrency { get; set; }
+        public string? BillingEmail { get; set; }
+        public string? TaxId { get; set; }
+        public string? Address { get; set; }
+    }
+}

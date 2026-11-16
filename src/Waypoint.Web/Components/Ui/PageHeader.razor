@@ -1,0 +1,23 @@
+<PageTitle>@Title · Waypoint</PageTitle>
+<div class="page-header">
+    <div>
+        @if (BackHref is not null)
+        {
+            <a class="back-link" href="@BackHref">← @BackText</a>
+        }
+        <h1 tabindex="-1">@Title</h1>
+        @if (Subtitle is not null)
+        {
+            <p class="muted">@Subtitle</p>
+        }
+    </div>
+    <div class="page-actions">@ChildContent</div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    [Parameter] public string? Subtitle { get; set; }
+    [Parameter] public string? BackHref { get; set; }
+    [Parameter] public string BackText { get; set; } = "Back";
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

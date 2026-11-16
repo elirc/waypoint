@@ -1,0 +1,23 @@
+@if (Link is not null)
+{
+    <a class="stat stat-link" href="@Link">
+        <span class="stat-label">@Label</span>
+        <span class="stat-value">@Value</span>
+        @if (Hint is not null) { <span class="stat-hint">@Hint</span> }
+    </a>
+}
+else
+{
+    <div class="stat">
+        <span class="stat-label">@Label</span>
+        <span class="stat-value">@Value</span>
+        @if (Hint is not null) { <span class="stat-hint">@Hint</span> }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    [Parameter, EditorRequired] public string Value { get; set; } = "";
+    [Parameter] public string? Hint { get; set; }
+    [Parameter] public string? Link { get; set; }
+}

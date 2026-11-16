@@ -1,0 +1,63 @@
+@page "/register"
+@layout AuthLayout
+@attribute [AllowAnonymous]
+@inherits AppPage
+@inject Waypoint.Application.Identity.RegisterOrganization RegisterUseCase
+
+<PageTitle>Create your organization · Waypoint</PageTitle>
+<h1 tabindex="-1">Create your organization</h1>
+<FormErrors Error="@Error" />
+<form method="post" @formname="register" @onsubmit="RegisterAsync" class="form">
+    <AntiforgeryToken />
+    <Field Label="Company name" For="organizationName" Errors="FieldErrors" Key="organizationName">
+        <input id="organizationName" name="Input.OrganizationName" value="@Input.OrganizationName" required maxlength="120" />
+    </Field>
+    <div class="grid-2">
+        <Field Label="Headquarters" For="countryCode" Errors="FieldErrors" Key="countryCode">
+            <select id="countryCode" name="Input.CountryCode" required><HqCountryOptions Selected="@Input.CountryCode" /></select>
+        </Field>
+        <Field Label="Billing currency" For="billingCurrency" Errors="FieldErrors" Key="billingCurrency">
+            <select id="billingCurrency" name="Input.BillingCurrency"><CurrencyOptions Selected="@(Input.BillingCurrency ?? "USD")" /></select>
+        </Field>
+    </div>
+    <Field Label="Your name" For="fullName" Errors="FieldErrors" Key="fullName">
+        <input id="fullName" name="Input.FullName" value="@Input.FullName" autocomplete="name" required maxlength="120" />
+    </Field>
+    <Field Label="Work email" For="email" Errors="FieldErrors" Key="email">
+        <input id="email" name="Input.Email" type="email" value="@Input.Email" autocomplete="username" required />
+    </Field>
+    <Field Label="Password" For="password" Errors="FieldErrors" Key="password" Hint="At least 10 characters.">
+        <input id="password" name="Input.Password" type="password" autocomplete="new-password" required minlength="10" />
+    </Field>
+    <button type="submit" class="btn btn-primary btn-block">Create organization</button>
+</form>
+<p class="auth-alt">Already have an account? <a href="/login">Sign in</a></p>
+
+@code {
+    [SupplyParameterFromForm(FormName = "register")]
+    private RegisterInput Input { get; set; } = null!;
+
+    protected override void OnInitialized() => Input ??= new();
+
+    private async Task RegisterAsync()
+    {
+        Waypoint.Application.Identity.SessionIdentity? session = null;
+        var ok = await SubmitAsync(async () => session = await RegisterUseCase.Handle(
+            new(Input.OrganizationName ?? "", Input.CountryCode ?? "", Input.BillingCurrency ?? "", Input.FullName ?? "", Input.Email ?? "", Input.Password ?? ""), Ct));
+        if (ok)
+        {
+            await SessionCookies.SignInAsync(HttpContext!, session!);
+            RedirectWithFlash("/dashboard", "Welcome to Waypoint. Your organization is ready.");
+        }
+    }
+
+    private sealed class RegisterInput
+    {
+        public string? OrganizationName { get; set; }
+        public string? CountryCode { get; set; }
+        public string? BillingCurrency { get; set; }
+        public string? FullName { get; set; }
+        public string? Email { get; set; }
+        public string? Password { get; set; }
+    }
+}
