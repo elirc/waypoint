@@ -223,4 +223,5 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--primary); o
 .assumptions li { margin-bottom: .35rem; }
 .dl dt.sub { padding-left: 1rem; font-size: .9rem; }
 .error-list { margin: -.5rem 0 1rem; padding-left: 1.2rem; }
+.hint code { overflow-wrap: anywhere; } /* a 64-character SHA-256 must wrap on a phone */
 @media print { .no-print { display: none !important; } }
