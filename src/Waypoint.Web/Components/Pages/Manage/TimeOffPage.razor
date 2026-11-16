@@ -1,0 +1,417 @@
+@page "/time-off"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.TimeOffApprove)]
+@inherits AppPage
+@using Waypoint.Application.TimeOff
+@using Waypoint.Domain.TimeOff
+@inject TimeOffQueries Queries
+@inject DecideLeaveRequest DecideUseCase
+@inject CancelLeaveRequest CancelUseCase
+@inject SubmitLeaveRequest SubmitUseCase
+@inject ManageLeavePolicies PoliciesUseCase
+@inject TimeProvider Clock
+
+<PageHeader Title="Time off" Subtitle="@(CurrentUser.Role == OrgRole.PeopleManager ? "Requests, calendar and balances for your direct reports." : "Requests, team calendar and balances across the organization.")">
+    @if (CurrentUser.Can(Permissions.TimeOffManage))
+    {
+        <a class="btn" href="/time-off/policies">Policies &amp; leave years</a>
+    }
+</PageHeader>
+
+<nav class="tabs" aria-label="Time off views">
+    <a class="tab @(tab == "requests" ? "active" : null)" href="/time-off" aria-current="@(tab == "requests" ? "page" : null)">Requests</a>
+    <a class="tab @(tab == "calendar" ? "active" : null)" href="/time-off?tab=calendar" aria-current="@(tab == "calendar" ? "page" : null)">Team calendar</a>
+    <a class="tab @(tab == "balances" ? "active" : null)" href="/time-off?tab=balances" aria-current="@(tab == "balances" ? "page" : null)">Balances</a>
+</nav>
+
+<ErrorList Error="@Error" Errors="FieldErrors" />
+
+@if (tab == "requests" && requests is not null)
+{
+    <div class="toolbar" role="group" aria-label="Filter by status">
+        @foreach (var (label, value) in StatusFilters)
+        {
+            <a class="btn btn-sm @(value == statusFilter ? "btn-primary" : null)" href="@(value is null ? "/time-off?status=all" : $"/time-off?status={value}")">@label</a>
+        }
+    </div>
+    <Card Flush="true">
+        @if (requests.Items.Count == 0)
+        {
+            <EmptyState Title="@(statusFilter == LeaveRequestStatus.Pending ? "Nothing waiting for you" : "No requests match")"
+                        Message="@(statusFilter == LeaveRequestStatus.Pending ? "New leave requests appear here as soon as they are sent." : "Try another status filter.")" />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Who</th><th>Dates</th><th>Type</th><th class="num">Days</th><th>Status</th><th>Note</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var request in requests.Items)
+                        {
+                            <tr>
+                                <td><a href="@($"/time-off?tab=balances&worker={request.WorkerId}")">@request.WorkerName</a><br /><span class="muted">@Fmt.Country(request.CountryCode)</span></td>
+                                <td>@ManageUi.Range(request.StartDate, request.EndDate, request.StartsAtMidday, request.EndsAtMidday)</td>
+                                <td>@Fmt.Label(request.Type)</td>
+                                <td class="num">@ManageUi.Number(request.Days)</td>
+                                <td><Badge Text="@Fmt.Label(request.Status)" Tone="@ManageUi.Tone(request.Status)" /></td>
+                                <td class="wrap">
+                                    @request.Note
+                                    @if (request.DecisionNote is not null)
+                                    {
+                                        <span class="muted">Declined: @request.DecisionNote</span>
+                                    }
+                                </td>
+                                <td class="actions">
+                                    @if (request.Status == LeaveRequestStatus.Pending && request.WorkerId != CurrentUser.WorkerId)
+                                    {
+                                        <ActionForm Name="@($"approve-{request.Id}")" Label="Approve" Class="btn-primary" OnSubmit="() => ApproveAsync(request.Id)" />
+                                        <form method="post" @formname="@($"reject-{request.Id}")" @onsubmit="() => RejectAsync(request.Id)" class="inline">
+                                            <AntiforgeryToken />
+                                            <label class="sr-only" for="@($"reason-{request.Id}")">Reason for declining @request.WorkerName's request</label>
+                                            <input id="@($"reason-{request.Id}")" name="Decision.Reason" placeholder="Reason" maxlength="500" required />
+                                            <button type="submit" class="btn btn-sm btn-danger">Decline</button>
+                                        </form>
+                                    }
+                                    else if (request.Status == LeaveRequestStatus.Pending)
+                                    {
+                                        <span class="muted">Your own request</span>
+                                    }
+                                    else if (request.Status == LeaveRequestStatus.Approved && request.StartDate > today && CurrentUser.Can(Permissions.TimeOffManage))
+                                    {
+                                        <ActionForm Name="@($"cancel-{request.Id}")" Label="Cancel leave" Class="btn-danger" OnSubmit="() => CancelAsync(request.Id)" />
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="requests.Page" TotalPages="requests.TotalPages" TotalCount="requests.TotalCount" />
+}
+else if (tab == "calendar" && calendar is not null)
+{
+    var first = new DateOnly(calendar.Year, calendar.Month, 1);
+    var days = Enumerable.Range(0, DateTime.DaysInMonth(calendar.Year, calendar.Month)).Select(first.AddDays).ToList();
+    var rows = calendar.Entries.GroupBy(e => (e.WorkerId, e.WorkerName, e.CountryCode)).ToList();
+    <div class="toolbar">
+        <a class="btn btn-sm" href="@MonthUrl(first.AddMonths(-1))">← @first.AddMonths(-1).ToString("MMM yyyy", System.Globalization.CultureInfo.InvariantCulture)</a>
+        <strong>@first.ToString("MMMM yyyy", System.Globalization.CultureInfo.InvariantCulture)</strong>
+        <a class="btn btn-sm" href="@MonthUrl(first.AddMonths(1))">@first.AddMonths(1).ToString("MMM yyyy", System.Globalization.CultureInfo.InvariantCulture) →</a>
+    </div>
+    <Card Flush="true">
+        @if (rows.Count == 0)
+        {
+            <EmptyState Title="Nobody is away this month" Message="Approved and pending leave shows up here." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table calendar">
+                    <caption class="sr-only">Leave by person and day. A = annual, S = sick, P = parental, U = unpaid; a question mark means the request is still pending.</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Person</th>
+                            @foreach (var day in days)
+                            {
+                                <th scope="col" class="@(day == today ? "cal-today" : null)"><abbr title="@day.ToString("dddd d MMMM", System.Globalization.CultureInfo.InvariantCulture)">@day.Day</abbr></th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in rows)
+                        {
+                            <tr>
+                                <th scope="row">@row.Key.WorkerName</th>
+                                @foreach (var day in days)
+                                {
+                                    var entry = row.FirstOrDefault(e => e.StartDate <= day && e.EndDate >= day);
+                                    var working = LeaveCalculator.IsWorkingDay(row.Key.CountryCode, day);
+                                    @if (entry is not null && working)
+                                    {
+                                        var pending = entry.Status == LeaveRequestStatus.Pending;
+                                        <td class="cal-cell @(pending ? "cal-pending" : "cal-leave")" title="@($"{Fmt.Label(entry.Type)} leave{(pending ? " (pending)" : "")}")">@ManageUi.Letter(entry.Type)@(pending ? "?" : "")</td>
+                                    }
+                                    else if (!working)
+                                    {
+                                        <td class="cal-cell cal-off" title="@(HolidayCalendar.NameOf(row.Key.CountryCode, day) ?? "Weekend")"><span class="sr-only">off</span></td>
+                                    }
+                                    else
+                                    {
+                                        <td class="cal-cell"></td>
+                                    }
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <p class="muted">A annual · S sick · P parental · U unpaid · “?” still pending · shaded = weekend or public holiday in that person's country.</p>
+    @if (calendar.Truncated)
+    {
+        <Alert Kind="warning">Only the first @TimeOffQueries.CalendarLimit requests of this month are shown.</Alert>
+    }
+}
+else if (tab == "balances" && balances is not null)
+{
+    @if (ledger is not null)
+    {
+        <Card Title="@($"{ledger.WorkerName} · {ledger.Year}")">
+            <Actions><a class="btn btn-sm" href="/time-off?tab=balances">Close</a></Actions>
+            <ChildContent>
+                <div class="stats">
+                    @foreach (var balance in ledger.Balances)
+                    {
+                        <Stat Label="@($"{Fmt.Label(balance.Type)} leave")" Value="@(balance.IsOpen ? ManageUi.Days(balance.Available) : "Not opened")"
+                              Hint="@($"{ManageUi.Number(balance.Taken)} taken · {ManageUi.Number(balance.Pending)} pending · {ManageUi.Number(balance.Granted)} granted")" />
+                    }
+                </div>
+                @if (ledger.Entries.Count == 0)
+                {
+                    <EmptyState Title="No ledger entries" Message="Open the leave year on the policies page to grant this person's entitlement." />
+                }
+                else
+                {
+                    <div class="table-wrap">
+                        <table class="table">
+                            <thead><tr><th>Date</th><th>Type</th><th>Entry</th><th>Detail</th><th class="num">Days</th></tr></thead>
+                            <tbody>
+                                @foreach (var entry in ledger.Entries)
+                                {
+                                    <tr>
+                                        <td>@Fmt.Date(entry.EntryDate)</td>
+                                        <td>@Fmt.Label(entry.Type)</td>
+                                        <td>@Fmt.Label(entry.Kind)</td>
+                                        <td class="wrap">@entry.Note</td>
+                                        <td class="num">@(entry.Days > 0 ? "+" : "")@ManageUi.Number(entry.Days)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+                @if (CurrentUser.Can(Permissions.TimeOffManage))
+                {
+                    <div class="grid-2 section-gap">
+                        <form method="post" @formname="adjust" @onsubmit="AdjustAsync" class="form form-wide">
+                            <AntiforgeryToken />
+                            <h3>Adjust the balance</h3>
+                            <div class="grid-2">
+                                <Field Label="Leave type" For="adjustType" Errors="FieldErrors" Key="type">
+                                    <select id="adjustType" name="Adjust.Type">
+                                        @foreach (var type in LeaveTypes.WithBalance)
+                                        {
+                                            <option value="@type" selected="@(type == Adjust.Type)">@Fmt.Label(type)</option>
+                                        }
+                                    </select>
+                                </Field>
+                                <Field Label="Days (+ or −)" For="adjustDays" Errors="FieldErrors" Key="days" Hint="Whole or half days. Negative removes days.">
+                                    <input id="adjustDays" name="Adjust.Days" type="number" step="0.5" value="@ManageUi.Amount(Adjust.Days)" required />
+                                </Field>
+                            </div>
+                            <Field Label="Reason" For="adjustReason" Errors="FieldErrors" Key="reason" Hint="Shown to the worker and kept in the ledger.">
+                                <input id="adjustReason" name="Adjust.Reason" value="@Adjust.Reason" maxlength="300" required />
+                            </Field>
+                            <button type="submit" class="btn">Add ledger entry</button>
+                        </form>
+                        <form method="post" @formname="record-leave" @onsubmit="RecordLeaveAsync" class="form form-wide">
+                            <AntiforgeryToken />
+                            <h3>Record leave for @ledger.WorkerName</h3>
+                            <Field Label="Type" For="recordType" Errors="FieldErrors" Key="type">
+                                <select id="recordType" name="Record.Type">
+                                    @foreach (var type in Enum.GetValues<LeaveType>())
+                                    {
+                                        <option value="@type" selected="@(type == Record.Type)">@Fmt.Label(type)</option>
+                                    }
+                                </select>
+                            </Field>
+                            <div class="grid-2">
+                                <Field Label="First day" For="recordStart" Errors="FieldErrors" Key="startDate">
+                                    <input id="recordStart" name="Record.StartDate" type="date" value="@Fmt.IsoDate(Record.StartDate)" required />
+                                </Field>
+                                <Field Label="Last day" For="recordEnd" Errors="FieldErrors" Key="endDate">
+                                    <input id="recordEnd" name="Record.EndDate" type="date" value="@Fmt.IsoDate(Record.EndDate)" required />
+                                </Field>
+                            </div>
+                            <Field Label="Note" For="recordNote" Errors="FieldErrors" Key="note" Optional="true">
+                                <input id="recordNote" name="Record.Note" value="@Record.Note" maxlength="500" />
+                            </Field>
+                            <p class="hint">Creates a pending request in their name (for example sick leave phoned in). Approve it from the Requests tab.</p>
+                            <button type="submit" class="btn">Record leave</button>
+                        </form>
+                    </div>
+                }
+            </ChildContent>
+        </Card>
+    }
+
+    <Card Title="@($"Balances {balanceYear}")" Flush="true">
+        @if (balances.Items.Count == 0)
+        {
+            <EmptyState Title="No employees to show" Message="@(CurrentUser.Role == OrgRole.PeopleManager ? "You have no direct reports with a leave balance." : "Balances appear once an employee is active.")" />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th>Employee</th><th>Country</th>
+                            @foreach (var type in LeaveTypes.WithBalance)
+                            {
+                                <th class="num">@Fmt.Label(type) left</th>
+                            }
+                            <th class="num">Pending</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in balances.Items)
+                        {
+                            <tr>
+                                <td><a href="@($"/time-off?tab=balances&worker={row.WorkerId}")">@row.WorkerName</a></td>
+                                <td>@Fmt.Country(row.CountryCode)</td>
+                                @foreach (var balance in row.Balances)
+                                {
+                                    <td class="num">@(balance.IsOpen ? $"{ManageUi.Number(balance.Available)} of {ManageUi.Number(balance.Granted)}" : "not opened")</td>
+                                }
+                                <td class="num">@ManageUi.Number(row.Balances.Sum(b => b.Pending))</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="balances.Page" TotalPages="balances.TotalPages" TotalCount="balances.TotalCount" />
+}
+
+@code {
+    private static readonly (string Label, LeaveRequestStatus? Value)[] StatusFilters =
+    [
+        ("To approve", LeaveRequestStatus.Pending), ("Approved", LeaveRequestStatus.Approved), ("Declined", LeaveRequestStatus.Rejected), ("Cancelled", LeaveRequestStatus.Cancelled), ("All", null),
+    ];
+
+    private string tab = "requests";
+    private LeaveRequestStatus? statusFilter = LeaveRequestStatus.Pending;
+    private DateOnly today;
+    private int balanceYear;
+    private PagedResult<LeaveRequestDto>? requests;
+    private TeamCalendarDto? calendar;
+    private PagedResult<WorkerBalancesDto>? balances;
+    private WorkerLedgerDto? ledger;
+
+    [SupplyParameterFromQuery(Name = "tab")] private string? Tab { get; set; }
+    [SupplyParameterFromQuery(Name = "status")] private string? Status { get; set; }
+    [SupplyParameterFromQuery(Name = "page")] private int? PageNumber { get; set; }
+    [SupplyParameterFromQuery(Name = "year")] private int? Year { get; set; }
+    [SupplyParameterFromQuery(Name = "month")] private int? Month { get; set; }
+    [SupplyParameterFromQuery(Name = "worker")] private Guid? WorkerId { get; set; }
+
+    // No FormName: bound for whichever "reject-…" form was posted.
+    [SupplyParameterFromForm] private DecisionInput Decision { get; set; } = null!;
+    [SupplyParameterFromForm(FormName = "adjust")] private AdjustInput Adjust { get; set; } = null!;
+    [SupplyParameterFromForm(FormName = "record-leave")] private RecordInput Record { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Decision ??= new();
+        Adjust ??= new();
+        Record ??= new();
+        today = DateOnly.FromDateTime(Clock.GetUtcNow().UtcDateTime);
+        tab = Tab is "calendar" or "balances" ? Tab : "requests";
+        statusFilter = Status switch
+        {
+            null or "" => LeaveRequestStatus.Pending,
+            "all" => null,
+            _ => Enum.TryParse<LeaveRequestStatus>(Status, ignoreCase: true, out var parsed) ? parsed : LeaveRequestStatus.Pending,
+        };
+        balanceYear = Year is >= 2000 and <= 2100 ? Year.Value : today.Year;
+        var page = new PageRequest(PageNumber ?? 1);
+
+        // One tab's data per request, awaited one after another (a single DbContext serves the whole page).
+        await LoadAsync(async () =>
+        {
+            switch (tab)
+            {
+                case "calendar":
+                    calendar = await Queries.CalendarAsync(Year ?? today.Year, Month ?? today.Month, Ct);
+                    break;
+                case "balances":
+                    balances = await Queries.BalancesAsync(balanceYear, page, Ct);
+                    if (WorkerId is { } workerId)
+                    {
+                        ledger = await Queries.LedgerAsync(workerId, balanceYear, Ct);
+                    }
+
+                    break;
+                default:
+                    requests = await Queries.ListAsync(statusFilter, page, Ct);
+                    break;
+            }
+        });
+    }
+
+    private static string MonthUrl(DateOnly month) => $"/time-off?tab=calendar&year={month.Year}&month={month.Month}";
+
+    private async Task ApproveAsync(Guid requestId)
+    {
+        if (await SubmitAsync(() => DecideUseCase.ApproveAsync(requestId, Ct)))
+        {
+            RedirectWithFlash("/time-off", "Leave approved. The days were taken from the balance.");
+        }
+    }
+
+    private async Task RejectAsync(Guid requestId)
+    {
+        if (await SubmitAsync(() => DecideUseCase.RejectAsync(new(requestId, Decision.Reason ?? ""), Ct)))
+        {
+            RedirectWithFlash("/time-off", "Request declined. The worker has been told why.");
+        }
+    }
+
+    private async Task CancelAsync(Guid requestId)
+    {
+        if (await SubmitAsync(() => CancelUseCase.Handle(requestId, Ct)))
+        {
+            RedirectWithFlash("/time-off?status=Approved", "Leave cancelled and the days returned to the balance.");
+        }
+    }
+
+    private async Task AdjustAsync()
+    {
+        if (WorkerId is { } workerId && await SubmitAsync(() => PoliciesUseCase.AdjustAsync(new(workerId, Adjust.Type, balanceYear, Adjust.Days, Adjust.Reason ?? ""), Ct)))
+        {
+            RedirectWithFlash($"/time-off?tab=balances&worker={workerId}&year={balanceYear}", "Balance adjusted.");
+        }
+    }
+
+    private async Task RecordLeaveAsync()
+    {
+        if (WorkerId is { } workerId && await SubmitAsync(() => SubmitUseCase.Handle(new(Record.Type, Record.StartDate, Record.EndDate, false, false, Record.Note, workerId), Ct)))
+        {
+            RedirectWithFlash("/time-off", "Leave recorded as a pending request.");
+        }
+    }
+
+    private sealed class DecisionInput
+    {
+        public string? Reason { get; set; }
+    }
+
+    private sealed class AdjustInput
+    {
+        public LeaveType Type { get; set; } = LeaveType.Annual;
+        public decimal? Days { get; set; }
+        public string? Reason { get; set; }
+    }
+
+    private sealed class RecordInput
+    {
+        public LeaveType Type { get; set; } = LeaveType.Sick;
+        public DateOnly? StartDate { get; set; }
+        public DateOnly? EndDate { get; set; }
+        public string? Note { get; set; }
+    }
+}

@@ -1,0 +1,180 @@
+@page "/reports"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.ReportsRead)]
+@inherits AppPage
+@using Waypoint.Application.Reporting
+@using Waypoint.Domain.Expenses
+@using Waypoint.Domain.TimeOff
+@inject Reports UseCase
+
+<PageHeader Title="Reports" Subtitle="Headcount, time off and expenses. Every table can be downloaded as CSV.">
+    @if (CurrentUser.Can(Permissions.PayrollRead))
+    {
+        <a class="btn" href="/payroll/reports">Payroll reports</a>
+    }
+</PageHeader>
+
+@if (headcount is not null && timeOff is not null && expenses is not null)
+{
+    var latest = headcount.Months[^1];
+    <div class="stats">
+        <Stat Label="Headcount today" Value="@headcount.On(latest).ToString()" Hint="@($"{headcount.On(latest, WorkerType.EorEmployee)} employees · {headcount.On(latest, WorkerType.Contractor)} contractors")" />
+        <Stat Label="Countries" Value="@headcount.ByCountry.Count.ToString()" />
+        <Stat Label="@($"Leave days approved {timeOff.Year}")" Value="@ManageUi.Number(timeOff.Cells.Sum(c => c.Days))" />
+        <Stat Label="@($"Expense claims approved {expenses.Year}")" Value="@expenses.Rows.Sum(r => r.Claims).ToString()" />
+    </div>
+
+    <Card Title="Headcount over the last 12 months" Flush="true">
+        <Actions><a class="btn btn-sm" href="/api/v1/reports/headcount/export" data-enhance-nav="false" download>Download CSV</a></Actions>
+        <ChildContent>
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>As of</th><th class="num">Employees</th><th class="num">Contractors</th><th class="num">Total</th><th>Relative to the 12-month peak</th></tr></thead>
+                    <tbody>
+                        @foreach (var month in headcount.Months)
+                        {
+                            var total = headcount.On(month);
+                            var peak = Math.Max(1, headcount.Months.Max(m => headcount.On(m)));
+                            <tr>
+                                <td>@Fmt.Date(month)</td>
+                                <td class="num">@headcount.On(month, WorkerType.EorEmployee)</td>
+                                <td class="num">@headcount.On(month, WorkerType.Contractor)</td>
+                                <td class="num"><strong>@total</strong></td>
+                                <td><meter class="bar" min="0" max="@peak" value="@total" title="@($"{total} people")">@total</meter></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </ChildContent>
+    </Card>
+
+    <div class="grid-3">
+        <Card Title="By country">
+            @Breakdown(headcount.ByCountry, key => Fmt.Country(key))
+        </Card>
+        <Card Title="By type">
+            @Breakdown(headcount.ByType, key => Fmt.Label(Enum.Parse<WorkerType>(key)))
+        </Card>
+        <Card Title="By status (everyone on file)">
+            @Breakdown(headcount.ByStatus, key => Fmt.Label(Enum.Parse<WorkerStatus>(key)))
+        </Card>
+    </div>
+
+    <div class="toolbar" role="group" aria-label="Report year">
+        <span class="muted">Time off and expenses for</span>
+        @foreach (var year in new[] { currentYear - 1, currentYear })
+        {
+            <a class="btn btn-sm @(year == timeOff.Year ? "btn-primary" : null)" href="@($"/reports?year={year}")">@year</a>
+        }
+    </div>
+
+    <Card Title="@($"Time off taken in {timeOff.Year} (approved working days)")" Flush="true">
+        <Actions><a class="btn btn-sm" href="@($"/api/v1/reports/time-off/export?year={timeOff.Year}")" data-enhance-nav="false" download>Download CSV</a></Actions>
+        <ChildContent>
+            @if (timeOff.Cells.Count == 0)
+            {
+                <EmptyState Title="No approved leave" Message="@($"Nothing was approved for {timeOff.Year} yet.")" />
+            }
+            else
+            {
+                <div class="table-wrap">
+                    <table class="table">
+                        <thead>
+                            <tr>
+                                <th>Leave type</th>
+                                @for (var month = 1; month <= 12; month++)
+                                {
+                                    <th class="num">@ManageUi.Month(month)</th>
+                                }
+                                <th class="num">Total</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var type in Enum.GetValues<LeaveType>())
+                            {
+                                <tr>
+                                    <td>@Fmt.Label(type)</td>
+                                    @for (var month = 1; month <= 12; month++)
+                                    {
+                                        var days = timeOff.Days(type, month);
+                                        <td class="num">@(days == 0m ? "·" : ManageUi.Number(days))</td>
+                                    }
+                                    <td class="num"><strong>@ManageUi.Number(timeOff.Days(type))</strong></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </ChildContent>
+    </Card>
+
+    <Card Title="@($"Expenses approved in {expenses.Year}, by month and category")" Flush="true">
+        <Actions><a class="btn btn-sm" href="@($"/api/v1/reports/expenses/export?year={expenses.Year}")" data-enhance-nav="false" download>Download CSV</a></Actions>
+        <ChildContent>
+            @if (expenses.Rows.Count == 0)
+            {
+                <EmptyState Title="No approved expenses" Message="@($"No claims with an expense date in {expenses.Year} have been approved.")" />
+            }
+            else
+            {
+                <div class="table-wrap">
+                    <table class="table">
+                        <thead><tr><th>Month</th><th>Category</th><th class="num">Claims</th><th class="num">Total (original currency)</th></tr></thead>
+                        <tbody>
+                            @foreach (var row in expenses.Rows)
+                            {
+                                <tr>
+                                    <td>@ManageUi.Month(row.Month) @expenses.Year</td>
+                                    <td>@Fmt.Label(row.Category)</td>
+                                    <td class="num">@row.Claims</td>
+                                    <td class="num">@Fmt.Money(new Money(row.Total, row.Currency))</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </ChildContent>
+    </Card>
+    <p class="muted">Expense totals are kept in the currency each claim was made in. Adding different currencies together would need an exchange rate per claim, so the report does not pretend to have one.</p>
+}
+
+@code {
+    private HeadcountReportDto? headcount;
+    private TimeOffReportDto? timeOff;
+    private ExpenseReportDto? expenses;
+    private int currentYear;
+
+    [SupplyParameterFromQuery(Name = "year")] private int? Year { get; set; }
+
+    [Inject] private TimeProvider Clock { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        currentYear = Clock.GetUtcNow().UtcDateTime.Year;
+        // Three reports, three awaits in a row — never Task.WhenAll on one DbContext.
+        await LoadAsync(async () =>
+        {
+            headcount = await UseCase.HeadcountAsync(Ct);
+            timeOff = await UseCase.TimeOffAsync(Year, Ct);
+            expenses = await UseCase.ExpensesAsync(Year, Ct);
+        });
+    }
+
+    private static RenderFragment Breakdown(IReadOnlyList<BreakdownDto> items, Func<string, string> label) => @<text>
+        @if (items.Count == 0)
+        {
+            <p class="muted">Nobody yet.</p>
+        }
+        else
+        {
+            <ul class="plain-list">
+                @foreach (var item in items)
+                {
+                    <li><span>@label(item.Key)</span><span class="num">@item.Count</span></li>
+                }
+            </ul>
+        }
+    </text>;
+}

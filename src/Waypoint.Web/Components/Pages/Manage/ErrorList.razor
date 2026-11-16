@@ -1,0 +1,24 @@
+@* For pages whose forms sit inside table rows: there is no room for a message under each input, so the banner lists every field message. *@
+@if (!string.IsNullOrEmpty(Error))
+{
+    <div class="alert alert-danger" role="alert">
+        @if (Errors is { Count: > 0 })
+        {
+            <ul class="error-list">
+                @foreach (var message in Errors.SelectMany(e => e.Value))
+                {
+                    <li>@message</li>
+                }
+            </ul>
+        }
+        else
+        {
+            @Error
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public IReadOnlyDictionary<string, string[]>? Errors { get; set; }
+}

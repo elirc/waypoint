@@ -126,6 +126,18 @@ public sealed class OutboxMessage
         // Exponential backoff: 10s, 20s, 40s … capped at one hour.
         NextAttemptAt = now + TimeSpan.FromSeconds(Math.Min(3600, 10 * Math.Pow(2, Attempts - 1)));
     }
+
+    /// <summary>
+    /// Operator action (Manage module, /admin): gives a dead letter a fresh set of attempts, starting now.
+    /// The last error is kept so the next failure can be compared with it.
+    /// </summary>
+    public void Requeue(DateTimeOffset now)
+    {
+        Guard.Against(ProcessedAt is not null, "already_processed", "This message was already delivered.");
+        Guard.Against(!IsDead, "not_dead", "Only a dead letter can be retried; this message is still being attempted.");
+        Attempts = 0;
+        NextAttemptAt = now;
+    }
 }
 
 /// <summary>

@@ -1,0 +1,324 @@
+@page "/benefits"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.BenefitsManage)]
+@inherits AppPage
+@using Waypoint.Application.Benefits
+@using Waypoint.Domain.Benefits
+@inject BenefitQueries Queries
+@inject ManageBenefitPlans PlansUseCase
+@inject BenefitEnrollments EnrollmentsUseCase
+
+<PageHeader Title="@(detail is null ? "Benefits" : detail.Plan.Name)"
+            Subtitle="@(detail is null ? "Plans by country, who is enrolled, and what each plan costs." : $"{Fmt.Label(detail.Plan.Kind)} plan · {Fmt.Country(detail.Plan.CountryCode)}")"
+            BackHref="@(detail is null ? null : "/benefits")" BackText="All plans">
+    @if (detail is { Plan.Status: BenefitPlanStatus.Active })
+    {
+        <ActionForm Name="archive" Label="Archive plan" Class="btn-danger" OnSubmit="ArchiveAsync" />
+    }
+</PageHeader>
+
+<FormErrors Error="@Error" />
+
+@if (detail is not null)
+{
+    var plan = detail.Plan;
+    <div class="stats">
+        <Stat Label="Enrolled" Value="@plan.EnrolledCount.ToString()" Hint="@(plan.Status == BenefitPlanStatus.Archived ? "Archived: no new enrollments" : ManageUi.Window(plan.EnrollmentOpensOn, plan.EnrollmentClosesOn))" />
+        <Stat Label="Employer cost" Value="@Fmt.Money(plan.EmployerMonthlyCost)" Hint="per person per month" />
+        <Stat Label="Employee contribution" Value="@Fmt.Money(plan.EmployeeMonthlyContribution)" Hint="deducted from pay each month" />
+        <Stat Label="Monthly employer total" Value="@Fmt.Money((plan.EmployerMonthlyCost * plan.EnrolledCount).Rounded())" Hint="at current enrollment" />
+    </div>
+
+    <Card Title="Enrollments" Flush="true">
+        @if (detail.Enrollments.Items.Count == 0)
+        {
+            <EmptyState Title="Nobody has answered yet" Message="Workers enroll from their portal during the enrollment window, or you can enroll them below." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Worker</th><th>Status</th><th>Cover from</th><th>Cover to</th><th class="num">Contribution</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var enrollment in detail.Enrollments.Items)
+                        {
+                            <tr>
+                                <td>@enrollment.WorkerName</td>
+                                <td><Badge Text="@(enrollment.Status == EnrollmentStatus.Waived ? "Declined" : Fmt.Label(enrollment.Status))" Tone="@ManageUi.Tone(enrollment.Status)" /></td>
+                                <td>@Fmt.Date(enrollment.EffectiveFrom)</td>
+                                <td>@Fmt.Date(enrollment.EffectiveTo)</td>
+                                <td class="num">@(enrollment.Status == EnrollmentStatus.Waived ? "—" : Fmt.Money(enrollment.EmployeeMonthlyContribution))</td>
+                                <td class="actions">
+                                    @if (enrollment.Status == EnrollmentStatus.Enrolled)
+                                    {
+                                        <ActionForm Name="@($"end-{enrollment.Id}")" Label="End cover" Class="btn-danger" OnSubmit="() => EndAsync(enrollment.Id)" />
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="detail.Enrollments.Page" TotalPages="detail.Enrollments.TotalPages" TotalCount="detail.Enrollments.TotalCount" />
+
+    @if (plan.Status == BenefitPlanStatus.Active)
+    {
+        <div class="grid-2">
+            <Card Title="Enroll someone">
+                @if (detail.EligibleWorkers.Count == 0)
+                {
+                    <p class="muted">Everyone eligible for this plan is already enrolled, or nobody in @Fmt.Country(plan.CountryCode) qualifies.</p>
+                }
+                else
+                {
+                    <form method="post" @formname="enroll-worker" @onsubmit="EnrollWorkerAsync" class="form">
+                        <AntiforgeryToken />
+                        <Field Label="Worker" For="workerId" Errors="FieldErrors" Key="workerId" Hint="You can enroll outside the window, for example after a qualifying life event. Cover starts on the first of next month.">
+                            <select id="workerId" name="Enroll.WorkerId" required>
+                                <option value="">Choose a worker…</option>
+                                @foreach (var worker in detail.EligibleWorkers)
+                                {
+                                    <option value="@worker.Id">@worker.Name</option>
+                                }
+                            </select>
+                        </Field>
+                        <button type="submit" class="btn btn-primary">Enroll</button>
+                    </form>
+                }
+            </Card>
+            <Card Title="Edit plan">
+                <form method="post" @formname="save-plan" @onsubmit="SaveAsync" class="form form-wide">
+                    <AntiforgeryToken />
+                    @PlanFields(false)
+                    <p class="hint">Changes apply to new enrollments. People already enrolled keep the contribution they agreed to.</p>
+                    <button type="submit" class="btn">Save changes</button>
+                </form>
+            </Card>
+        </div>
+    }
+}
+else if (plans is not null)
+{
+    <Card Title="Plans" Flush="true">
+        @if (plans.Items.Count == 0)
+        {
+            <EmptyState Title="No benefit plans yet" Message="Add a plan below. Workers in that country will see it in their portal." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Plan</th><th>Country</th><th>Type</th><th class="num">Employer / month</th><th class="num">Employee / month</th><th>Eligible</th><th>Enrollment</th><th class="num">Enrolled</th><th>Status</th></tr></thead>
+                    <tbody>
+                        @foreach (var plan in plans.Items)
+                        {
+                            <tr>
+                                <td><a href="@($"/benefits?plan={plan.Id}")">@plan.Name</a>@if (plan.Provider is not null) { <br /><span class="muted">@plan.Provider</span> }</td>
+                                <td>@Fmt.Country(plan.CountryCode)</td>
+                                <td>@Fmt.Label(plan.Kind)</td>
+                                <td class="num">@Fmt.Money(plan.EmployerMonthlyCost)</td>
+                                <td class="num">@Fmt.Money(plan.EmployeeMonthlyContribution)</td>
+                                <td>@Fmt.Label(plan.Eligibility)</td>
+                                <td>@ManageUi.Window(plan.EnrollmentOpensOn, plan.EnrollmentClosesOn)</td>
+                                <td class="num">@plan.EnrolledCount</td>
+                                <td><Badge Text="@Fmt.Label(plan.Status)" Tone="@(plan.Status == BenefitPlanStatus.Active ? "success" : "neutral")" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="plans.Page" TotalPages="plans.TotalPages" TotalCount="plans.TotalCount" />
+
+    <Card Title="Add a plan">
+        <form method="post" @formname="save-plan" @onsubmit="SaveAsync" class="form form-wide">
+            <AntiforgeryToken />
+            @PlanFields(true)
+            <button type="submit" class="btn btn-primary">Add plan</button>
+        </form>
+    </Card>
+}
+
+@code {
+    private PagedResult<BenefitPlanDto>? plans;
+    private BenefitPlanDetailDto? detail;
+
+    [SupplyParameterFromQuery(Name = "plan")] private Guid? PlanId { get; set; }
+    [SupplyParameterFromQuery(Name = "page")] private int? PageNumber { get; set; }
+
+    [SupplyParameterFromForm(FormName = "save-plan")] private PlanInput Input { get; set; } = null!;
+    [SupplyParameterFromForm(FormName = "enroll-worker")] private EnrollInput Enroll { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var isPost = Input is not null;
+        Input ??= new();
+        Enroll ??= new();
+        await LoadAsync(async () =>
+        {
+            if (PlanId is { } planId)
+            {
+                detail = await Queries.PlanAsync(planId, new PageRequest(PageNumber ?? 1), Ct);
+                if (!isPost)
+                {
+                    var plan = detail.Plan;
+                    Input = new PlanInput
+                    {
+                        Name = plan.Name, Kind = plan.Kind, CountryCode = plan.CountryCode, Provider = plan.Provider, Description = plan.Description,
+                        EmployerMonthlyCost = plan.EmployerMonthlyCost.Amount, EmployeeMonthlyContribution = plan.EmployeeMonthlyContribution.Amount,
+                        Eligibility = plan.Eligibility, EnrollmentOpensOn = plan.EnrollmentOpensOn, EnrollmentClosesOn = plan.EnrollmentClosesOn, NewHireWindowDays = plan.NewHireWindowDays,
+                    };
+                }
+
+                Input.CountryCode ??= detail.Plan.CountryCode; // not posted by the edit form (the country cannot change)
+            }
+            else
+            {
+                plans = await Queries.PlansAsync(new PageRequest(PageNumber ?? 1), Ct);
+            }
+        });
+    }
+
+    // Shared by "add" and "edit". The country is fixed after creation because it decides the plan's currency.
+    private RenderFragment PlanFields(bool creating) => @<text>
+        <div class="grid-3">
+            <Field Label="Plan name" For="name" Errors="FieldErrors" Key="name">
+                <input id="name" name="Input.Name" value="@Input.Name" maxlength="120" required />
+            </Field>
+            <Field Label="Type" For="kind" Errors="FieldErrors" Key="kind">
+                <select id="kind" name="Input.Kind">
+                    @foreach (var kind in Enum.GetValues<BenefitKind>())
+                    {
+                        <option value="@kind" selected="@(kind == Input.Kind)">@Fmt.Label(kind)</option>
+                    }
+                </select>
+            </Field>
+            @if (creating)
+            {
+                <Field Label="Country" For="countryCode" Errors="FieldErrors" Key="countryCode" Hint="Costs are in this country's currency.">
+                    <select id="countryCode" name="Input.CountryCode" required><CountryOptions Selected="@Input.CountryCode" /></select>
+                </Field>
+            }
+            else
+            {
+                <Field Label="Country" For="countryCode">
+                    <input id="countryCode" value="@Fmt.Country(Input.CountryCode)" disabled />
+                </Field>
+            }
+        </div>
+        <div class="grid-3">
+            <Field Label="Employer cost per month" For="employerMonthlyCost" Errors="FieldErrors" Key="employerMonthlyCost">
+                <input id="employerMonthlyCost" name="Input.EmployerMonthlyCost" type="number" step="any" min="0" value="@ManageUi.Amount(Input.EmployerMonthlyCost)" required />
+            </Field>
+            <Field Label="Employee contribution per month" For="employeeMonthlyContribution" Errors="FieldErrors" Key="employeeMonthlyContribution" Hint="Deducted from net pay through payroll. 0 if fully employer-paid.">
+                <input id="employeeMonthlyContribution" name="Input.EmployeeMonthlyContribution" type="number" step="any" min="0" value="@ManageUi.Amount(Input.EmployeeMonthlyContribution)" required />
+            </Field>
+            <Field Label="Who is eligible" For="eligibility" Errors="FieldErrors" Key="eligibility">
+                <select id="eligibility" name="Input.Eligibility">
+                    @foreach (var eligibility in Enum.GetValues<BenefitEligibility>())
+                    {
+                        <option value="@eligibility" selected="@(eligibility == Input.Eligibility)">@Fmt.Label(eligibility)</option>
+                    }
+                </select>
+            </Field>
+        </div>
+        <div class="grid-3">
+            <Field Label="Enrollment opens" For="enrollmentOpensOn" Errors="FieldErrors" Key="enrollmentOpensOn" Optional="true" Hint="Leave both dates empty for a plan that is open all year.">
+                <input id="enrollmentOpensOn" name="Input.EnrollmentOpensOn" type="date" value="@Fmt.IsoDate(Input.EnrollmentOpensOn)" />
+            </Field>
+            <Field Label="Enrollment closes" For="enrollmentClosesOn" Errors="FieldErrors" Key="enrollmentClosesOn" Optional="true">
+                <input id="enrollmentClosesOn" name="Input.EnrollmentClosesOn" type="date" value="@Fmt.IsoDate(Input.EnrollmentClosesOn)" />
+            </Field>
+            <Field Label="New-hire window (days)" For="newHireWindowDays" Errors="FieldErrors" Key="newHireWindowDays" Hint="New starters can enroll this long after their start date.">
+                <input id="newHireWindowDays" name="Input.NewHireWindowDays" type="number" min="0" max="365" value="@Input.NewHireWindowDays" />
+            </Field>
+        </div>
+        <div class="grid-2">
+            <Field Label="Provider" For="provider" Errors="FieldErrors" Key="provider" Optional="true">
+                <input id="provider" name="Input.Provider" value="@Input.Provider" maxlength="120" />
+            </Field>
+            <Field Label="Description" For="description" Errors="FieldErrors" Key="description" Optional="true" Hint="Shown to workers when they choose.">
+                <textarea id="description" name="Input.Description" rows="2" maxlength="1000">@Input.Description</textarea>
+            </Field>
+        </div>
+    </text>;
+
+    private SaveBenefitPlanCommand Command() => new(Input.Name, Input.Kind, Input.CountryCode, Input.Provider, Input.Description, Input.EmployerMonthlyCost, Input.EmployeeMonthlyContribution,
+        Input.Eligibility, Input.EnrollmentOpensOn, Input.EnrollmentClosesOn, Input.NewHireWindowDays);
+
+    private async Task SaveAsync()
+    {
+        if (PlanId is { } planId)
+        {
+            if (await SubmitAsync(() => PlansUseCase.UpdateAsync(planId, Command(), Ct)))
+            {
+                RedirectWithFlash($"/benefits?plan={planId}", "Plan updated.");
+            }
+        }
+        else
+        {
+            var id = Guid.Empty;
+            if (await SubmitAsync(async () => id = await PlansUseCase.CreateAsync(Command(), Ct)))
+            {
+                RedirectWithFlash($"/benefits?plan={id}", "Plan added. Eligible workers can now see it in their portal.");
+            }
+        }
+    }
+
+    private async Task ArchiveAsync()
+    {
+        if (PlanId is { } planId && await SubmitAsync(() => PlansUseCase.ArchiveAsync(planId, Ct)))
+        {
+            RedirectWithFlash("/benefits", "Plan archived. Existing enrollments continue until they are ended.");
+        }
+    }
+
+    private async Task EnrollWorkerAsync()
+    {
+        if (PlanId is not { } planId)
+        {
+            return;
+        }
+
+        if (Enroll.WorkerId is not { } workerId)
+        {
+            Error = "Choose a worker to enroll.";
+            return;
+        }
+
+        if (await SubmitAsync(() => EnrollmentsUseCase.EnrollWorkerAsync(planId, workerId, Ct)))
+        {
+            RedirectWithFlash($"/benefits?plan={planId}", "Worker enrolled. Cover starts on the first of next month.");
+        }
+    }
+
+    private async Task EndAsync(Guid enrollmentId)
+    {
+        if (await SubmitAsync(() => EnrollmentsUseCase.EndAsync(enrollmentId, Ct)))
+        {
+            RedirectWithFlash($"/benefits?plan={PlanId}", "Cover ends at the end of this month.");
+        }
+    }
+
+    private sealed class PlanInput
+    {
+        public string? Name { get; set; }
+        public BenefitKind Kind { get; set; } = BenefitKind.Health;
+        public string? CountryCode { get; set; }
+        public string? Provider { get; set; }
+        public string? Description { get; set; }
+        public decimal? EmployerMonthlyCost { get; set; }
+        public decimal? EmployeeMonthlyContribution { get; set; }
+        public BenefitEligibility Eligibility { get; set; } = BenefitEligibility.EmployeesOnly;
+        public DateOnly? EnrollmentOpensOn { get; set; }
+        public DateOnly? EnrollmentClosesOn { get; set; }
+        public int? NewHireWindowDays { get; set; } = BenefitPlan.DefaultNewHireWindowDays;
+    }
+
+    private sealed class EnrollInput
+    {
+        public Guid? WorkerId { get; set; }
+    }
+}
