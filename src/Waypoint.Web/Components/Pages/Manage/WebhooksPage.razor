@@ -129,7 +129,7 @@
                         @foreach (var delivery in deliveries.Items)
                         {
                             <tr>
-                                <td>@Fmt.DateTime(delivery.CreatedAt)</td>
+                                <td class="nowrap">@Fmt.DateTime(delivery.CreatedAt)</td>
                                 <td><code>@delivery.EventType</code>@if (delivery.IsRedelivery) { <br /><span class="muted">redelivery</span> }</td>
                                 <td class="wrap">@HostOf(delivery.Url)</td>
                                 <td><Badge Text="@Fmt.Label(delivery.Status)" Tone="@ManageUi.Tone(delivery.Status)" /></td>

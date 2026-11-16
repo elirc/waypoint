@@ -98,7 +98,7 @@
                         @foreach (var request in data.Requests.Items)
                         {
                             <tr>
-                                <td>@ManageUi.Range(request.StartDate, request.EndDate, request.StartsAtMidday, request.EndsAtMidday)</td>
+                                <td class="nowrap">@ManageUi.Range(request.StartDate, request.EndDate, request.StartsAtMidday, request.EndsAtMidday)</td>
                                 <td>@Fmt.Label(request.Type)</td>
                                 <td class="num">@ManageUi.Number(request.Days)</td>
                                 <td><Badge Text="@Fmt.Label(request.Status)" Tone="@ManageUi.Tone(request.Status)" /></td>
@@ -143,7 +143,7 @@
                             @foreach (var entry in data.Ledger)
                             {
                                 <tr>
-                                    <td>@Fmt.Date(entry.EntryDate)</td>
+                                    <td class="nowrap">@Fmt.Date(entry.EntryDate)</td>
                                     <td>@Fmt.Label(entry.Type)</td>
                                     <td>@Fmt.Label(entry.Kind)</td>
                                     <td class="wrap">@entry.Note</td>

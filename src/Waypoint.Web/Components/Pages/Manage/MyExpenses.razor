@@ -77,7 +77,7 @@
                         @foreach (var claim in data.Claims.Items)
                         {
                             <tr>
-                                <td>@Fmt.Date(claim.ExpenseDate)</td>
+                                <td class="nowrap">@Fmt.Date(claim.ExpenseDate)</td>
                                 <td>@Fmt.Label(claim.Category)</td>
                                 <td class="wrap">
                                     @claim.Description
