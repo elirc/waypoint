@@ -17,9 +17,10 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 COPY --from=build /app ./
 # Uploaded files live on a volume, never in the image layer.
-RUN mkdir -p /data/files && chown -R $APP_UID /data
+RUN mkdir -p /data/files /data/keys && chown -R $APP_UID /data
 ENV ASPNETCORE_HTTP_PORTS=8080 \
     Storage__RootPath=/data/files \
+    DataProtection__KeysPath=/data/keys \
     DOTNET_gcServer=0
 VOLUME /data
 EXPOSE 8080

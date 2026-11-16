@@ -67,12 +67,12 @@ Configuration is environment variables (`Section__Key`). The ones that matter in
 | `App__BaseUrl` | Public origin, used in emails and webhook payloads |
 | `Email__SmtpHost`, `Email__SmtpPort`, `Email__SmtpUser`, `Email__SmtpPassword`, `Email__From` | Outgoing mail (logged instead when unset) |
 | `Storage__RootPath` | Where uploaded files are stored (mount a volume) |
+| `DataProtection__KeysPath` | Shared folder for cookie-encryption keys; required for more than one instance or sign-ins that survive restarts |
 | `Database__MigrateOnStartup` | Leave `false` in production; run `dotnet Waypoint.Web.dll migrate` as a release step |
 
 Run behind a TLS-terminating reverse proxy that sets `X-Forwarded-For` / `X-Forwarded-Proto`.
 Health probes: `/health/live` and `/health/ready`. Session cookies are `Secure` outside Development.
-Data-protection keys must be persisted and shared when running more than one instance
-(see the journal, chapter 92, for the production checklist).
+See the journal, chapter 92, for the production checklist.
 
 ## Repository map
 
