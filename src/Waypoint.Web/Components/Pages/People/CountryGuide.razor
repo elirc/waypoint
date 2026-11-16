@@ -1,0 +1,114 @@
+@page "/countries/{Code}"
+@attribute [Authorize]
+@inherits AppPage
+
+@if (country is not null)
+{
+    <PageHeader Title="@($"Hiring in {country.Name}")" Subtitle="@($"{country.Region} · paid in {country.Currency} ({Currencies.Name(country.Currency)})")" BackHref="/countries" BackText="Country guides">
+        @if (CurrentUser.Can(Permissions.WorkersRead))
+        {
+            <a class="btn" href="/tools/cost-calculator?country=@country.Code">Estimate a cost</a>
+        }
+        @if (CurrentUser.Can(Permissions.WorkersManage))
+        {
+            <a class="btn btn-primary" href="/hire">Hire here</a>
+        }
+    </PageHeader>
+
+    <Alert Kind="info">Illustrative figures for planning — simplified, not legal or tax advice.</Alert>
+
+    <div class="stats">
+        <Stat Label="Paid annual leave" Value="@($"{country.StatutoryAnnualLeaveDays} days")" Hint="@($"plus {country.PublicHolidays} public holidays")" />
+        <Stat Label="Notice period" Value="@($"{country.NoticePeriodDays} days")" Hint="statutory minimum" />
+        <Stat Label="Probation" Value="@(country.MaxProbationDays == 0 ? "None" : $"up to {country.MaxProbationDays} days")" />
+        <Stat Label="Working week" Value="@($"{country.StandardWeeklyHours:0.#} hours")" Hint="@($"paid {Fmt.Label(country.PayFrequency).ToLowerInvariant()}")" />
+    </div>
+
+    <Card Title="Good to know">
+        <p>@country.Notes</p>
+        @if (country.SalaryMonthsPerYear > 12)
+        {
+            <p>Annual salary is customarily paid in <strong>@country.SalaryMonthsPerYear instalments</strong>. Quotes and contracts on Waypoint state the annual total.</p>
+        }
+        <p class="muted">Employer of Record is @(country.EorSupported ? "available" : "not yet available") in @country.Name.</p>
+    </Card>
+
+    <div class="grid-2">
+        <Card Title="Employer contributions" Flush="true">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Contribution</th><th class="num">Rate</th><th class="num">Salary cap (@country.Currency / year)</th></tr></thead>
+                    <tbody>
+                        @foreach (var rule in country.EmployerContributions)
+                        {
+                            <tr><td>@rule.Name</td><td class="num">@Fmt.Percent(rule.Rate)</td><td class="num">@Cap(rule.AnnualSalaryCap)</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </Card>
+        <Card Title="Employee contributions" Flush="true">
+            @if (country.EmployeeContributions.Count == 0)
+            {
+                <EmptyState Title="None withheld" Message="There are no employee-side social contributions in this simplified model." />
+            }
+            else
+            {
+                <div class="table-wrap">
+                    <table class="table">
+                        <thead><tr><th>Contribution</th><th class="num">Rate</th><th class="num">Salary cap (@country.Currency / year)</th></tr></thead>
+                        <tbody>
+                            @foreach (var rule in country.EmployeeContributions)
+                            {
+                                <tr><td>@rule.Name</td><td class="num">@Fmt.Percent(rule.Rate)</td><td class="num">@Cap(rule.AnnualSalaryCap)</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </Card>
+    </div>
+
+    <div class="grid-2">
+        <Card Title="Income tax bands" Flush="true">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Taxable income up to (@country.Currency)</th><th class="num">Rate</th></tr></thead>
+                    <tbody>
+                        @foreach (var bracket in country.IncomeTaxBrackets)
+                        {
+                            <tr><td>@(bracket.UpTo == decimal.MaxValue ? "Above" : Fmt.Money(new Money(bracket.UpTo, country.Currency).Rounded()))</td><td class="num">@Fmt.Percent(bracket.Rate)</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <p class="card-body muted">Tax-free allowance: @Fmt.Money(new Money(country.AnnualTaxFreeAllowance, country.Currency).Rounded()) a year.</p>
+        </Card>
+        <Card Title="Documents we collect at onboarding">
+            <ul class="plain-list">
+                @foreach (var type in DocumentTypes.RequiredFor(country))
+                {
+                    <li><span>@DocumentTypes.Label(type)<br /><span class="muted">@DocumentTypes.Help(type)</span></span></li>
+                }
+                <li><span>Bank details<br /><span class="muted">Entered by the worker in their portal; stored encrypted.</span></span></li>
+            </ul>
+        </Card>
+    </div>
+}
+
+@code {
+    private CountryProfile? country;
+
+    [Parameter] public string Code { get; set; } = "";
+
+    protected override void OnInitialized()
+    {
+        country = CountryCatalog.Find(Code);
+        if (country is null)
+        {
+            Nav.NotFound();
+        }
+    }
+
+    private string Cap(decimal? cap) => cap is { } value ? Fmt.Money(new Money(value, country!.Currency).Rounded()) : "No cap";
+}

@@ -1,0 +1,783 @@
+@page "/people/{Id:guid}"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.WorkersRead)]
+@inherits AppPage
+@inject GetWorkerProfile ProfileUseCase
+@inject GetOnboardingProgress ProgressUseCase
+@inject GetOffboarding OffboardingUseCase
+@inject GetWorkerDocuments DocumentsUseCase
+@inject ListCompensationHistory CompensationUseCase
+@inject GetWorkerTimeline TimelineUseCase
+@inject StartOnboarding StartOnboardingUseCase
+@inject ResendWorkerInvitation ResendUseCase
+@inject ActivateWorker ActivateUseCase
+@inject StartOffboarding StartOffboardingUseCase
+@inject CancelOffboarding CancelOffboardingUseCase
+@inject SetChecklistItem ChecklistUseCase
+@inject RevealBankDetails RevealUseCase
+@inject UploadWorkerDocument UploadUseCase
+@inject ReviewWorkerDocument ReviewUseCase
+@inject ManageRequirements RequirementsUseCase
+@inject ChangeCompensation ChangeCompensationUseCase
+@inject CancelCompensationChange CancelChangeUseCase
+
+@if (profile is not null)
+{
+    <PageHeader Title="@profile.FullName" Subtitle="@($"{profile.JobTitle} · {Fmt.Country(profile.CountryCode)} · {PeopleUi.TypeLabel(profile.Type)}")" BackHref="/people" BackText="People">
+        <Badge Value="@profile.Status" />
+        @if (canManage && profile.Status != WorkerStatus.Ended)
+        {
+            <a class="btn" href="/people/@Id/edit">Edit</a>
+        }
+    </PageHeader>
+
+    <FormErrors Error="@Error" />
+    @if (rowFormFailed)
+    {
+        <FieldErrorList Errors="FieldErrors" />
+    }
+    @if (inviteLink is not null)
+    {
+        <Alert Kind="success">
+            Invitation sent to @profile.Email. You can also share this single-use link (it expires in 7 days):
+            <code class="copyable">@inviteLink</code>
+        </Alert>
+    }
+
+    <nav class="tabs" aria-label="Profile sections">
+        @foreach (var (key, label) in Tabs)
+        {
+            <a class="tab @(tab == key ? "active" : null)" href="@TabUrl(key)" aria-current="@(tab == key ? "page" : null)">@label</a>
+        }
+    </nav>
+
+    @if (tab == "overview")
+    {
+        <div class="grid-2">
+            <Card Title="Employment">
+                <dl class="dl">
+                    <dt>Email</dt><dd>@profile.Email</dd>
+                    <dt>Job title</dt><dd>@profile.JobTitle</dd>
+                    <dt>Department</dt><dd>@(profile.Department ?? "—")</dd>
+                    <dt>Country of work</dt><dd><a href="/countries/@profile.CountryCode">@Fmt.Country(profile.CountryCode)</a></dd>
+                    <dt>Engagement</dt><dd>@PeopleUi.TypeLabel(profile.Type)</dd>
+                    <dt>Compensation</dt><dd>@PeopleUi.Pay(profile.Compensation, profile.PayBasis)</dd>
+                    <dt>@(profile.Status is WorkerStatus.Draft or WorkerStatus.Onboarding ? "Planned start" : "Start date")</dt><dd>@Fmt.Date(profile.StartDate)</dd>
+                    @if (profile.EndDate is not null)
+                    {
+                        <dt>Last working day</dt><dd>@Fmt.Date(profile.EndDate)</dd>
+                        <dt>Reason</dt><dd>@profile.EndReason</dd>
+                    }
+                    <dt>Portal login</dt><dd>@(profile.HasLogin ? "Active" : "Not set up yet")</dd>
+                </dl>
+            </Card>
+
+            <Card Title="Reporting line">
+                <dl class="dl">
+                    <dt>Manager</dt>
+                    <dd>
+                        @if (profile.ManagerWorkerId is { } managerId && profile.ManagerName is not null)
+                        {
+                            @if (CurrentUser.Role == OrgRole.PeopleManager) { @profile.ManagerName } else { <a href="/people/@managerId">@profile.ManagerName</a> }
+                        }
+                        else
+                        {
+                            <span>—</span>
+                        }
+                    </dd>
+                </dl>
+                <h3 class="section-gap">Direct reports</h3>
+                @if (profile.DirectReports.Count == 0)
+                {
+                    <p class="muted">Nobody reports to @profile.FirstName.</p>
+                }
+                else
+                {
+                    <ul class="plain-list">
+                        @foreach (var report in profile.DirectReports)
+                        {
+                            <li><span>@if (CurrentUser.Role == OrgRole.PeopleManager) { @report.FullName } else { <a href="/people/@report.Id">@report.FullName</a> } <span class="muted">· @report.JobTitle</span></span><Badge Value="@report.Status" /></li>
+                        }
+                    </ul>
+                }
+            </Card>
+        </div>
+
+        @if (profile.Status == WorkerStatus.Draft && canManage)
+        {
+            <Card Title="Next step: start onboarding">
+                <p>Starting onboarding sends @profile.FirstName the agreement to sign, invites them to the worker portal and creates their checklist for @Fmt.Country(profile.CountryCode).</p>
+                <ActionForm Name="start-onboarding" Label="Start onboarding" Class="btn-primary" OnSubmit="StartOnboardingAsync" />
+            </Card>
+        }
+
+        @if (profile.Status == WorkerStatus.Onboarding && progress is not null)
+        {
+            <Card Title="@($"Onboarding · {progress.Done} of {progress.Total} complete")">
+                <TaskList Items="progress.Tasks" />
+                @if (progress.ReadyToActivate)
+                {
+                    <Alert Kind="success">Everything is in place. Activate @profile.FirstName so payroll and time off pick them up from @Fmt.Date(profile.StartDate).</Alert>
+                }
+                else
+                {
+                    <h3 class="section-gap">Still waiting on</h3>
+                    <ul>
+                        @foreach (var blocker in progress.WaitingOn)
+                        {
+                            <li>@blocker</li>
+                        }
+                    </ul>
+                }
+                @if (canManage)
+                {
+                    <div class="toolbar">
+                        @if (progress.ReadyToActivate)
+                        {
+                            <ActionForm Name="activate" Label="Activate worker" Class="btn-primary" OnSubmit="ActivateAsync" />
+                        }
+                        @if (!profile.HasLogin)
+                        {
+                            <ActionForm Name="resend-invite" Label="Resend invitation" OnSubmit="ResendInviteAsync" />
+                        }
+                        <a class="btn btn-sm" href="@TabUrl("documents")">Review documents</a>
+                    </div>
+                }
+            </Card>
+        }
+
+        @if (offboarding is not null)
+        {
+            <Card Title="@(offboarding.Status == OffboardingStatus.Completed ? "Offboarding (completed)" : "Offboarding")">
+                <dl class="dl">
+                    <dt>Reason</dt><dd>@OffboardingCase.Label(offboarding.Reason)@(offboarding.NoticeWaived ? " (notice waived)" : "")</dd>
+                    @if (offboarding.Detail is not null && canManage)
+                    {
+                        <dt>Detail</dt><dd>@offboarding.Detail</dd>
+                    }
+                    <dt>Notice given</dt><dd>@Fmt.Date(offboarding.NoticeGivenOn)</dd>
+                    <dt>Last working day</dt><dd>@Fmt.Date(offboarding.EndDate)</dd>
+                    <dt>Started by</dt><dd>@offboarding.StartedByName</dd>
+                </dl>
+                <h3 class="section-gap">Checklist</h3>
+                <ul class="plain-list">
+                    @foreach (var item in offboarding.Items)
+                    {
+                        var done = item.Status == ChecklistStatus.Done;
+                        <li>
+                            <span>
+                                @item.Title @if (!item.IsRequired) { <span class="muted">(optional)</span> }
+                                @if (item.CompletedAt is { } at) { <br /><span class="muted">@item.CompletedByName · @Fmt.Date(at)</span> }
+                            </span>
+                            <span class="inline">
+                                <Badge Text="@(done ? "Done" : "To do")" Tone="@(done ? "success" : "neutral")" />
+                                @if (canManage)
+                                {
+                                    <ActionForm Name="@($"item-{item.Id}")" Label="@(done ? "Reopen" : "Mark done")" OnSubmit="() => SetItemAsync(item.Id, !done)" />
+                                }
+                            </span>
+                        </li>
+                    }
+                </ul>
+                <p class="hint section-gap">Final pay is calculated by payroll from the last working day. The engagement ends automatically the day after.</p>
+                @if (canManage && profile.Status == WorkerStatus.Offboarding)
+                {
+                    <ActionForm Name="cancel-offboarding" Label="Cancel offboarding" Class="btn-danger" OnSubmit="CancelOffboardingAsync" />
+                }
+            </Card>
+        }
+
+        @if (profile.Status == WorkerStatus.Active && canManage)
+        {
+            <Card Title="Start offboarding">
+                <form method="post" @formname="offboard" @onsubmit="StartOffboardingAsync" class="form form-wide">
+                    <AntiforgeryToken />
+                    <div class="grid-3">
+                        <Field Label="Reason" For="off-reason" Errors="FieldErrors" Key="reason">
+                            <select id="off-reason" name="Offboard.Reason">
+                                <option value="">Choose…</option>
+                                @foreach (var reason in Enum.GetValues<OffboardingReason>())
+                                {
+                                    <option value="@reason" selected="@(reason.ToString() == Offboard.Reason)">@OffboardingCase.Label(reason)</option>
+                                }
+                            </select>
+                        </Field>
+                        <Field Label="Notice given on" For="off-notice" Errors="FieldErrors" Key="noticeGivenOn">
+                            <input id="off-notice" type="date" name="Offboard.NoticeGivenOn" value="@Offboard.NoticeGivenOn" />
+                        </Field>
+                        <Field Label="Last working day" For="off-end" Errors="FieldErrors" Key="endDate" Hint="@NoticeHint">
+                            <input id="off-end" type="date" name="Offboard.EndDate" value="@Offboard.EndDate" />
+                        </Field>
+                    </div>
+                    <Field Label="Detail" For="off-detail" Errors="FieldErrors" Key="detail" Hint="Required for a termination. Kept on file; the worker does not see it.">
+                        <textarea id="off-detail" name="Offboard.Detail" rows="2" maxlength="400">@Offboard.Detail</textarea>
+                    </Field>
+                    <label class="check"><input type="checkbox" name="Offboard.NoticeWaived" value="true" checked="@Offboard.NoticeWaived" /> Notice does not apply (early release agreed, or dismissal for cause)</label>
+                    <button type="submit" class="btn btn-danger">Start offboarding</button>
+                </form>
+            </Card>
+        }
+
+        @if (canManage || CurrentUser.Can(Permissions.PayrollRead))
+        {
+            <div class="grid-2">
+                @if (profile.PersonalDetails is { } personal)
+                {
+                    <Card Title="Personal details">
+                        @if (personal.Phone is null && personal.HomeAddress is null)
+                        {
+                            <p class="muted">@profile.FirstName has not filled these in yet. Workers enter their own details in the portal.</p>
+                        }
+                        else
+                        {
+                            <dl class="dl">
+                                <dt>Phone</dt><dd>@(personal.Phone ?? "—")</dd>
+                                <dt>Date of birth</dt><dd>@Fmt.Date(personal.DateOfBirth)</dd>
+                                <dt>Nationality</dt><dd>@(personal.Nationality ?? "—")</dd>
+                                <dt>Home address</dt><dd>@(personal.HomeAddress ?? "—")</dd>
+                                <dt>Emergency contact</dt><dd>@(personal.EmergencyContactName ?? "—") @personal.EmergencyContactPhone</dd>
+                            </dl>
+                        }
+                    </Card>
+                }
+                <Card Title="Bank details">
+                    @if (revealed is not null)
+                    {
+                        <Alert Kind="warning">Full details are shown once. This view was recorded in the audit log.</Alert>
+                        <dl class="dl">
+                            <dt>Account holder</dt><dd>@revealed.AccountHolderName</dd>
+                            <dt>Bank</dt><dd>@revealed.BankName (@revealed.BankCountryCode)</dd>
+                            <dt>Account / IBAN</dt><dd><code>@revealed.AccountNumber</code></dd>
+                            <dt>Routing code</dt><dd>@(revealed.RoutingCode ?? "—")</dd>
+                            <dt>Currency</dt><dd>@revealed.Currency</dd>
+                        </dl>
+                    }
+                    else if (profile.BankDetails is { } bank)
+                    {
+                        <dl class="dl">
+                            <dt>Account holder</dt><dd>@bank.AccountHolderName</dd>
+                            <dt>Bank</dt><dd>@bank.BankName (@bank.BankCountryCode)</dd>
+                            <dt>Account</dt><dd>@bank.MaskedAccount</dd>
+                            <dt>Currency</dt><dd>@bank.Currency</dd>
+                            <dt>Last updated</dt><dd>@Fmt.Date(bank.UpdatedAt)</dd>
+                        </dl>
+                        @if (CurrentUser.Can(Permissions.PayrollManage))
+                        {
+                            <div class="section-gap"><ActionForm Name="reveal-bank" Label="Show full account number" OnSubmit="RevealAsync" /></div>
+                        }
+                    }
+                    else
+                    {
+                        <p class="muted">Not provided yet. Only the worker can enter or change their bank details.</p>
+                    }
+                </Card>
+            </div>
+        }
+    }
+    else if (tab == "contract")
+    {
+        <Card Title="Agreement">
+            @if (profile.Contract is { } contract)
+            {
+                <dl class="dl">
+                    <dt>Type</dt><dd>@PeopleUi.ContractKindLabel(contract.Kind)</dd>
+                    <dt>Status</dt><dd><Badge Value="@contract.Status" /></dd>
+                    <dt>Current version</dt><dd>v@(contract.CurrentVersion) @if (contract.ActiveVersion > 0 && contract.ActiveVersion != contract.CurrentVersion) { <span class="muted">(v@(contract.ActiveVersion) is in force until the new version is signed)</span> }</dd>
+                    <dt>Notice period</dt><dd>@contract.NoticePeriodDays days</dd>
+                    @if (contract.Kind == ContractKind.Employment)
+                    {
+                        <dt>Probation</dt><dd>@(contract.ProbationDays == 0 ? "None" : $"{contract.ProbationDays} days")</dd>
+                        <dt>Paid leave</dt><dd>@contract.PaidLeaveDays days a year</dd>
+                    }
+                </dl>
+                @if (CurrentUser.Can(Permissions.ContractsManage))
+                {
+                    <p class="section-gap"><a class="btn" href="/contracts/@contract.Id">Open agreement</a></p>
+                }
+            }
+            else
+            {
+                <EmptyState Title="No agreement yet" Message="An agreement is created with the hire, or when onboarding starts." />
+            }
+        </Card>
+    }
+    else if (tab == "documents" && documents is not null)
+    {
+        <Card Title="Required documents">
+            @if (documents.Requirements.Count == 0)
+            {
+                <EmptyState Title="Nothing requested yet" Message="@($"Document requirements for {Fmt.Country(profile.CountryCode)} are created when onboarding starts.")" />
+            }
+            @foreach (var requirement in documents.Requirements)
+            {
+                <section class="requirement">
+                    <header>
+                        <h3>@requirement.Label</h3>
+                        <Badge Text="@PeopleUi.Label(requirement.Status)" Tone="@PeopleUi.Tone(requirement.Status)" />
+                    </header>
+                    @if (requirement.IsWaived)
+                    {
+                        <p class="muted">Waived: @requirement.WaivedReason</p>
+                    }
+                    @if (requirement.Approved is { } approved)
+                    {
+                        <p>
+                            Approved: @FileLink(approved)
+                            @if (requirement.ExpiresOn is { } expires) { <span> · expires @Fmt.Date(expires)</span> } else { <span class="muted"> · no expiry</span> }
+                            <span class="muted"> · by @approved.ReviewedByName</span>
+                        </p>
+                    }
+                    @if (requirement.Status == ComplianceStatus.Rejected || (requirement.LastRejectionReason is not null && requirement.Pending is null))
+                    {
+                        <p>Last upload was rejected: @requirement.LastRejectionReason</p>
+                    }
+                    @if (requirement.Pending is { } pending)
+                    {
+                        <p>
+                            In review: @FileLink(pending) <span class="muted">· uploaded by @pending.UploadedByName on @Fmt.Date(pending.UploadedAt)</span>
+                            @if (pending.ExpiresOn is { } claimed) { <span> · stated expiry @Fmt.Date(claimed)</span> }
+                        </p>
+                        @if (canReview)
+                        {
+                            <div class="toolbar">
+                                <form method="post" @formname="@($"approve-{pending.Id}")" @onsubmit="() => ReviewAsync(pending.Id, true)" class="inline">
+                                    <AntiforgeryToken />
+                                    <label class="sr-only" for="@($"exp-{pending.Id}")">Expiry date of @requirement.Label</label>
+                                    <input id="@($"exp-{pending.Id}")" type="date" name="Review.ExpiresOn" value="@Fmt.IsoDate(pending.ExpiresOn)" />
+                                    <button type="submit" class="btn btn-sm btn-primary">Approve</button>
+                                </form>
+                                <form method="post" @formname="@($"reject-{pending.Id}")" @onsubmit="() => ReviewAsync(pending.Id, false)" class="inline">
+                                    <AntiforgeryToken />
+                                    <label class="sr-only" for="@($"why-{pending.Id}")">Reason for rejecting @requirement.Label</label>
+                                    <input id="@($"why-{pending.Id}")" name="Review.Reason" maxlength="500" placeholder="Reason for rejection" />
+                                    <button type="submit" class="btn btn-sm btn-danger">Reject</button>
+                                </form>
+                            </div>
+                        }
+                    }
+                    @if (canReview && profile.Status != WorkerStatus.Ended)
+                    {
+                        <div class="toolbar">
+                            @if (requirement.IsWaived)
+                            {
+                                <ActionForm Name="@($"restore-{requirement.Id}")" Label="Require again" OnSubmit="() => RestoreAsync(requirement.Id)" />
+                            }
+                            else
+                            {
+                                <form method="post" enctype="multipart/form-data" @formname="@($"upload-{requirement.Id}")" @onsubmit="() => UploadAsync(requirement.Id)" class="inline">
+                                    <AntiforgeryToken />
+                                    <label class="sr-only" for="@($"file-{requirement.Id}")">File for @requirement.Label</label>
+                                    <input id="@($"file-{requirement.Id}")" type="file" name="file" accept="application/pdf,image/png,image/jpeg" />
+                                    <label class="sr-only" for="@($"upexp-{requirement.Id}")">Expiry date</label>
+                                    <input id="@($"upexp-{requirement.Id}")" type="date" name="Upload.ExpiresOn" />
+                                    <button type="submit" class="btn btn-sm">Upload on their behalf</button>
+                                </form>
+                                @if (requirement.Status is not (ComplianceStatus.Valid or ComplianceStatus.ExpiringSoon))
+                                {
+                                    <form method="post" @formname="@($"waive-{requirement.Id}")" @onsubmit="() => WaiveAsync(requirement.Id)" class="inline">
+                                        <AntiforgeryToken />
+                                        <label class="sr-only" for="@($"waive-{requirement.Id}")">Reason for waiving @requirement.Label</label>
+                                        <input id="@($"waive-{requirement.Id}")" name="Waive.Reason" maxlength="300" placeholder="Why it is not needed" />
+                                        <button type="submit" class="btn btn-sm">Waive</button>
+                                    </form>
+                                }
+                            }
+                        </div>
+                    }
+                </section>
+            }
+        </Card>
+
+        @if (canReview && profile.Status != WorkerStatus.Ended)
+        {
+            <Card Title="Request another document">
+                <form method="post" @formname="add-requirement" @onsubmit="AddRequirementAsync" class="toolbar">
+                    <AntiforgeryToken />
+                    <Field Label="Document type" For="new-doc-type" Errors="FieldErrors" Key="documentType">
+                        <select id="new-doc-type" name="NewRequirement.DocumentType">
+                            <option value="">Choose…</option>
+                            @foreach (var type in DocumentTypes.All.Where(t => documents.Requirements.All(r => r.DocumentType != t)))
+                            {
+                                <option value="@type">@DocumentTypes.Label(type)</option>
+                            }
+                        </select>
+                    </Field>
+                    <button type="submit" class="btn">Request</button>
+                </form>
+            </Card>
+        }
+
+        @if (documents.History.Count > 0)
+        {
+            <Card Title="Upload history" Flush="true">
+                <div class="table-wrap">
+                    <table class="table">
+                        <thead><tr><th>Document</th><th>File</th><th>Status</th><th>Uploaded</th><th>Reviewed</th></tr></thead>
+                        <tbody>
+                            @foreach (var document in documents.History)
+                            {
+                                <tr>
+                                    <td>@DocumentTypes.Label(document.DocumentType)</td>
+                                    <td>@FileLink(document)</td>
+                                    <td><Badge Text="@Fmt.Label(document.Status)" Tone="@PeopleUi.Tone(document.Status)" /></td>
+                                    <td>@Fmt.Date(document.UploadedAt)<br /><span class="muted">@document.UploadedByName</span></td>
+                                    <td>@(document.ReviewedAt is { } reviewed ? Fmt.Date(reviewed) : "—")<br /><span class="muted">@document.ReviewedByName</span></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </Card>
+        }
+    }
+    else if (tab == "compensation" && history is not null)
+    {
+        <Card Title="Current compensation">
+            <p class="stat-value">@PeopleUi.Pay(profile.Compensation, profile.PayBasis)</p>
+            @if (history.FirstOrDefault(c => c.Status == CompensationChangeStatus.Scheduled) is { } upcoming)
+            {
+                <Alert Kind="info">Changes to @PeopleUi.Pay(upcoming.New, upcoming.NewBasis) on @Fmt.Date(upcoming.EffectiveFrom). Payroll keeps using the current amount until then.</Alert>
+            }
+        </Card>
+
+        <Card Title="History" Flush="true">
+            @if (history.Count == 0)
+            {
+                <EmptyState Title="No history recorded" Message="Changes made from now on are listed here with who made them and when." />
+            }
+            else
+            {
+                <div class="table-wrap">
+                    <table class="table">
+                        <thead><tr><th>Effective</th><th class="num">From</th><th class="num">To</th><th>Reason</th><th>Status</th><th>Recorded by</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                        <tbody>
+                            @foreach (var change in history)
+                            {
+                                <tr>
+                                    <td>@Fmt.Date(change.EffectiveFrom)</td>
+                                    <td class="num">@(change.IsInitial ? "—" : PeopleUi.Pay(change.Previous, change.PreviousBasis))</td>
+                                    <td class="num">@PeopleUi.Pay(change.New, change.NewBasis)</td>
+                                    <td>@change.Reason @if (change.ContractVersion is { } version) { <br /><span class="muted">Agreement v@(version)</span> }</td>
+                                    <td><Badge Text="@Fmt.Label(change.Status)" Tone="@PeopleUi.Tone(change.Status)" /></td>
+                                    <td>@change.ChangedByName<br /><span class="muted">@Fmt.Date(change.RecordedAt)</span></td>
+                                    <td class="actions">
+                                        @if (canManage && change.Status == CompensationChangeStatus.Scheduled)
+                                        {
+                                            <ActionForm Name="@($"cancel-change-{change.Id}")" Label="Cancel" Class="btn-danger" OnSubmit="() => CancelChangeAsync(change.Id)" />
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </Card>
+
+        @if (canManage && profile.Status != WorkerStatus.Ended)
+        {
+            <Card Title="Change compensation">
+                <form method="post" @formname="change-compensation" @onsubmit="ChangeCompensationAsync" class="form form-wide">
+                    <AntiforgeryToken />
+                    <div class="grid-3">
+                        <Field Label="@($"New amount ({profile.Compensation.Currency})")" For="comp-amount" Errors="FieldErrors" Key="amount">
+                            <input id="comp-amount" name="Comp.Amount" inputmode="decimal" value="@Comp.Amount" required />
+                        </Field>
+                        @if (profile.Type == WorkerType.Contractor)
+                        {
+                            <Field Label="Pay basis" For="comp-basis" Errors="FieldErrors" Key="payBasis">
+                                <select id="comp-basis" name="Comp.PayBasis">
+                                    <option value="Monthly" selected="@((Comp.PayBasis ?? profile.PayBasis.ToString()) == "Monthly")">Per month</option>
+                                    <option value="Hourly" selected="@((Comp.PayBasis ?? profile.PayBasis.ToString()) == "Hourly")">Per hour</option>
+                                </select>
+                            </Field>
+                        }
+                        <Field Label="Effective from" For="comp-date" Errors="FieldErrors" Key="effectiveFrom" Hint="A future date schedules the change.">
+                            <input id="comp-date" type="date" name="Comp.EffectiveFrom" value="@Comp.EffectiveFrom" required />
+                        </Field>
+                    </div>
+                    <Field Label="Reason" For="comp-reason" Errors="FieldErrors" Key="reason">
+                        <input id="comp-reason" name="Comp.Reason" value="@Comp.Reason" maxlength="300" required />
+                    </Field>
+                    <p class="hint">If the worker has an agreement, a new version with the new amount is issued for signature in the same step.</p>
+                    <button type="submit" class="btn btn-primary">Record change</button>
+                </form>
+            </Card>
+        }
+    }
+    else if (tab == "timeline" && timeline is not null)
+    {
+        <Card Title="Timeline" Flush="true">
+            @if (timeline.TotalCount == 0)
+            {
+                <EmptyState Title="Nothing recorded yet" Message="Hiring, contract, document and pay events appear here as they happen." />
+            }
+            else
+            {
+                <div class="table-wrap">
+                    <table class="table">
+                        <thead><tr><th>When</th><th>What happened</th><th>By</th></tr></thead>
+                        <tbody>
+                            @foreach (var entry in timeline.Items)
+                            {
+                                <tr><td>@Fmt.DateTime(entry.OccurredAt)</td><td>@entry.Summary</td><td>@entry.ActorName</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </Card>
+        <Pager Page="@timeline.Page" TotalPages="@timeline.TotalPages" TotalCount="@timeline.TotalCount" />
+    }
+}
+
+@code {
+    private static readonly (string Key, string Label)[] Tabs =
+        [("overview", "Overview"), ("contract", "Contract"), ("documents", "Documents"), ("compensation", "Compensation"), ("timeline", "Timeline")];
+
+    private WorkerProfileDto? profile;
+    private OnboardingProgressDto? progress;
+    private OffboardingDto? offboarding;
+    private WorkerDocumentsDto? documents;
+    private IReadOnlyList<CompensationChangeDto>? history;
+    private PagedResult<TimelineEntryDto>? timeline;
+    private RevealedBankDetailsDto? revealed;
+    private string? inviteLink;
+    private string tab = "overview";
+    private bool canManage;
+    private bool canReview;
+    private bool rowFormFailed;
+
+    [Parameter] public Guid Id { get; set; }
+    [SupplyParameterFromQuery(Name = "tab")] private string? TabText { get; set; }
+    [SupplyParameterFromQuery(Name = "page")] private int? PageNumber { get; set; }
+
+    [SupplyParameterFromForm(FormName = "offboard")] private OffboardInput Offboard { get; set; } = null!;
+    [SupplyParameterFromForm(FormName = "change-compensation")] private CompensationInput Comp { get; set; } = null!;
+    [SupplyParameterFromForm(FormName = "add-requirement")] private RequirementInput NewRequirement { get; set; } = null!;
+    // No FormName: bound for whichever per-row form was posted.
+    [SupplyParameterFromForm] private ReviewInput Review { get; set; } = null!;
+    [SupplyParameterFromForm] private WaiveInput Waive { get; set; } = null!;
+    [SupplyParameterFromForm] private UploadInput Upload { get; set; } = null!;
+
+    private string? NoticeHint => profile?.Contract is { } contract ? $"The agreement has a {contract.NoticePeriodDays}-day notice period." : null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Offboard ??= new();
+        Comp ??= new();
+        NewRequirement ??= new();
+        Review ??= new();
+        Waive ??= new();
+        Upload ??= new();
+        tab = Tabs.Any(t => t.Key == TabText) ? TabText! : "overview";
+        canManage = CurrentUser.Can(Permissions.WorkersManage);
+        canReview = CurrentUser.Can(Permissions.ComplianceManage);
+        await LoadAsync(LoadDataAsync);
+    }
+
+    // One use case at a time, awaited in order: they share the request's DbContext (see CLAUDE.md, "Known traps").
+    private async Task LoadDataAsync()
+    {
+        profile = await ProfileUseCase.Handle(Id, Ct);
+        switch (tab)
+        {
+            case "overview":
+                progress = profile.Status == WorkerStatus.Onboarding ? await ProgressUseCase.Handle(Id, Ct) : null;
+                offboarding = profile.Status is WorkerStatus.Offboarding or WorkerStatus.Ended ? await OffboardingUseCase.Handle(Id, Ct) : null;
+                break;
+            case "documents":
+                documents = await DocumentsUseCase.Handle(Id, Ct);
+                break;
+            case "compensation":
+                history = await CompensationUseCase.Handle(Id, Ct);
+                break;
+            case "timeline":
+                timeline = await TimelineUseCase.Handle(Id, new PageRequest(PageNumber ?? 1), Ct);
+                break;
+        }
+    }
+
+    private string TabUrl(string key) => key == "overview" ? $"/people/{Id}" : $"/people/{Id}?tab={key}";
+
+    private RenderFragment FileLink(DocumentDto document) => builder =>
+    {
+        // Only compliance staff (and the worker) can download: /files/{id} answers 404 to everyone else, so do not show them a dead link.
+        if (canReview)
+        {
+            builder.OpenElement(0, "a");
+            builder.AddAttribute(1, "href", $"/files/{document.FileId}");
+            builder.AddContent(2, document.FileName);
+            builder.CloseElement();
+        }
+        else
+        {
+            builder.AddContent(3, document.FileName);
+        }
+    };
+
+    private async Task StartOnboardingAsync()
+    {
+        OnboardingStarted? started = null;
+        if (await SubmitAsync(async () => started = await StartOnboardingUseCase.Handle(Id, Ct)))
+        {
+            if (started!.InvitationPath is null)
+            {
+                RedirectWithFlash(TabUrl("overview"), "Onboarding started. This person already has a login, so no invitation was needed.");
+                return;
+            }
+
+            // No redirect: the single-use link is shown in this response only and never stored.
+            inviteLink = Nav.ToAbsoluteUri(started.InvitationPath).ToString();
+            await LoadDataAsync();
+        }
+    }
+
+    private async Task ResendInviteAsync()
+    {
+        string? path = null;
+        if (await SubmitAsync(async () => path = await ResendUseCase.Handle(Id, Ct)))
+        {
+            inviteLink = Nav.ToAbsoluteUri(path!).ToString();
+        }
+    }
+
+    private async Task ActivateAsync()
+    {
+        if (await SubmitAsync(() => ActivateUseCase.Handle(Id, Ct)))
+        {
+            RedirectWithFlash(TabUrl("overview"), "Worker activated.");
+        }
+    }
+
+    private async Task StartOffboardingAsync()
+    {
+        var command = new StartOffboardingCommand(Id, PeopleUi.Enum<OffboardingReason>(Offboard.Reason), PeopleUi.Date(Offboard.NoticeGivenOn), PeopleUi.Date(Offboard.EndDate), Offboard.NoticeWaived, Offboard.Detail);
+        if (await SubmitAsync(() => StartOffboardingUseCase.Handle(command, Ct)))
+        {
+            RedirectWithFlash(TabUrl("overview"), "Offboarding started.");
+        }
+    }
+
+    private async Task CancelOffboardingAsync()
+    {
+        if (await SubmitAsync(() => CancelOffboardingUseCase.Handle(Id, Ct)))
+        {
+            RedirectWithFlash(TabUrl("overview"), "Offboarding cancelled.");
+        }
+    }
+
+    private async Task SetItemAsync(Guid itemId, bool done)
+    {
+        if (await SubmitAsync(() => ChecklistUseCase.Handle(new SetChecklistItemCommand(itemId, done), Ct)))
+        {
+            RedirectWithFlash(TabUrl("overview"), done ? "Marked as done." : "Reopened.");
+        }
+    }
+
+    private Task RevealAsync() => SubmitAsync(async () => revealed = await RevealUseCase.Handle(Id, Ct));
+
+    private async Task UploadAsync(Guid requirementId)
+    {
+        var file = HttpContext?.Request.HasFormContentType == true ? HttpContext.Request.Form.Files.GetFile("file") : null;
+        await using var stream = file?.OpenReadStream() ?? Stream.Null;
+        if (await RowSubmitAsync(() => UploadUseCase.Handle(new UploadDocumentCommand(requirementId, stream, file?.FileName, file?.ContentType, PeopleUi.Date(Upload.ExpiresOn)), Ct)))
+        {
+            RedirectWithFlash(TabUrl("documents"), "Document uploaded.");
+        }
+    }
+
+    private async Task ReviewAsync(Guid documentId, bool approve)
+    {
+        if (await RowSubmitAsync(() => ReviewUseCase.Handle(new ReviewDocumentCommand(documentId, approve, PeopleUi.Date(Review.ExpiresOn), Review.Reason), Ct)))
+        {
+            RedirectWithFlash(TabUrl("documents"), approve ? "Document approved." : "Document rejected; the worker was notified.");
+        }
+    }
+
+    private async Task WaiveAsync(Guid requirementId)
+    {
+        if (await RowSubmitAsync(() => RequirementsUseCase.WaiveAsync(new WaiveRequirementCommand(requirementId, Waive.Reason), Ct)))
+        {
+            RedirectWithFlash(TabUrl("documents"), "Requirement waived.");
+        }
+    }
+
+    /// <summary>Row forms have no &lt;Field&gt; to show a message next to, so their field errors are listed under the banner instead.</summary>
+    private async Task<bool> RowSubmitAsync(Func<Task> action)
+    {
+        var ok = await SubmitAsync(action);
+        rowFormFailed = !ok;
+        return ok;
+    }
+
+    private async Task RestoreAsync(Guid requirementId)
+    {
+        if (await SubmitAsync(() => RequirementsUseCase.RestoreAsync(requirementId, Ct)))
+        {
+            RedirectWithFlash(TabUrl("documents"), "Requirement restored.");
+        }
+    }
+
+    private async Task AddRequirementAsync()
+    {
+        if (await SubmitAsync(() => RequirementsUseCase.AddAsync(new AddRequirementCommand(Id, NewRequirement.DocumentType), Ct)))
+        {
+            RedirectWithFlash(TabUrl("documents"), "Document requested; the worker was notified.");
+        }
+    }
+
+    private async Task ChangeCompensationAsync()
+    {
+        var command = new ChangeCompensationCommand(Id, PeopleUi.Decimal(Comp.Amount), null, PeopleUi.Enum<PayBasis>(Comp.PayBasis), PeopleUi.Date(Comp.EffectiveFrom), Comp.Reason);
+        if (await SubmitAsync(() => ChangeCompensationUseCase.Handle(command, Ct)))
+        {
+            RedirectWithFlash(TabUrl("compensation"), "Compensation change recorded.");
+        }
+    }
+
+    private async Task CancelChangeAsync(Guid changeId)
+    {
+        if (await SubmitAsync(() => CancelChangeUseCase.Handle(changeId, Ct)))
+        {
+            RedirectWithFlash(TabUrl("compensation"), "Scheduled change cancelled.");
+        }
+    }
+
+    private sealed class OffboardInput
+    {
+        public string? Reason { get; set; }
+        public string? NoticeGivenOn { get; set; }
+        public string? EndDate { get; set; }
+        public bool NoticeWaived { get; set; }
+        public string? Detail { get; set; }
+    }
+
+    private sealed class CompensationInput
+    {
+        public string? Amount { get; set; }
+        public string? PayBasis { get; set; }
+        public string? EffectiveFrom { get; set; }
+        public string? Reason { get; set; }
+    }
+
+    private sealed class RequirementInput
+    {
+        public string? DocumentType { get; set; }
+    }
+
+    private sealed class ReviewInput
+    {
+        public string? ExpiresOn { get; set; }
+        public string? Reason { get; set; }
+    }
+
+    private sealed class WaiveInput
+    {
+        public string? Reason { get; set; }
+    }
+
+    private sealed class UploadInput
+    {
+        public string? ExpiresOn { get; set; }
+    }
+}

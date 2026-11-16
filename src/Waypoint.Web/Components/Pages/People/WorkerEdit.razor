@@ -1,0 +1,106 @@
+@page "/people/{Id:guid}/edit"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.WorkersManage)]
+@inherits AppPage
+@inject GetWorkerProfile ProfileUseCase
+@inject ListManagerOptions ManagersUseCase
+@inject UpdateWorker UpdateUseCase
+
+@if (profile is not null)
+{
+    <PageHeader Title="@($"Edit {profile.FullName}")" Subtitle="Country, engagement type and compensation are not edited here: pay changes have their own effective-dated flow." BackHref="@($"/people/{Id}")" BackText="@profile.FullName" />
+
+    <FormErrors Error="@Error" />
+    <Card>
+        <form method="post" @formname="edit-worker" @onsubmit="SaveAsync" class="form form-wide">
+            <AntiforgeryToken />
+            <div class="grid-2">
+                <Field Label="First name" For="firstName" Errors="FieldErrors" Key="firstName">
+                    <input id="firstName" name="Input.FirstName" value="@Input.FirstName" required maxlength="80" />
+                </Field>
+                <Field Label="Last name" For="lastName" Errors="FieldErrors" Key="lastName">
+                    <input id="lastName" name="Input.LastName" value="@Input.LastName" required maxlength="80" />
+                </Field>
+                <Field Label="Email" For="email" Errors="FieldErrors" Key="email" Hint="@(profile.HasLogin ? "Changing this does not change the email they sign in with." : null)">
+                    <input id="email" name="Input.Email" type="email" value="@Input.Email" required />
+                </Field>
+                <Field Label="Job title" For="jobTitle" Errors="FieldErrors" Key="jobTitle">
+                    <input id="jobTitle" name="Input.JobTitle" value="@Input.JobTitle" required maxlength="120" />
+                </Field>
+                <Field Label="Department" For="department" Errors="FieldErrors" Key="department" Optional="true">
+                    <input id="department" name="Input.Department" value="@Input.Department" maxlength="120" />
+                </Field>
+                <Field Label="Manager" For="manager" Errors="FieldErrors" Key="managerWorkerId" Optional="true">
+                    <select id="manager" name="Input.ManagerWorkerId">
+                        <option value="">No manager</option>
+                        @foreach (var manager in managers.Where(m => m.Id != Id))
+                        {
+                            <option value="@manager.Id" selected="@(manager.Id.ToString() == Input.ManagerWorkerId)">@manager.FullName — @manager.JobTitle</option>
+                        }
+                    </select>
+                </Field>
+                @if (profile.Status is WorkerStatus.Draft or WorkerStatus.Onboarding)
+                {
+                    <Field Label="Planned start date" For="startDate" Errors="FieldErrors" Key="plannedStartDate">
+                        <input id="startDate" name="Input.PlannedStartDate" type="date" value="@Input.PlannedStartDate" />
+                    </Field>
+                }
+            </div>
+            @if (profile.Contract is { Status: not ContractStatus.Terminated })
+            {
+                <p class="hint">Changing the name, job title or start date issues a new version of the agreement@(profile.Contract.Status == ContractStatus.Draft ? "." : ", which the worker must sign again.")</p>
+            }
+            <div class="toolbar">
+                <button type="submit" class="btn btn-primary">Save changes</button>
+                <a class="btn btn-ghost" href="/people/@Id">Cancel</a>
+            </div>
+        </form>
+    </Card>
+}
+
+@code {
+    private WorkerProfileDto? profile;
+    private IReadOnlyList<ManagerOptionDto> managers = [];
+
+    [Parameter] public Guid Id { get; set; }
+
+    [SupplyParameterFromForm(FormName = "edit-worker")] private EditInput Input { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var posted = Input is not null;
+        Input ??= new();
+        await LoadAsync(async () =>
+        {
+            profile = await ProfileUseCase.Handle(Id, Ct);
+            managers = await ManagersUseCase.Handle(Ct);
+        });
+        if (profile is not null && !posted)
+        {
+            Input = new EditInput
+            {
+                FirstName = profile.FirstName, LastName = profile.LastName, Email = profile.Email, JobTitle = profile.JobTitle, Department = profile.Department,
+                ManagerWorkerId = profile.ManagerWorkerId?.ToString(), PlannedStartDate = Fmt.IsoDate(profile.StartDate),
+            };
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        var command = new UpdateWorkerCommand(Id, Input.FirstName, Input.LastName, Input.Email, Input.JobTitle, Input.Department, PeopleUi.Id(Input.ManagerWorkerId), PeopleUi.Date(Input.PlannedStartDate));
+        if (await SubmitAsync(() => UpdateUseCase.Handle(command, Ct)))
+        {
+            RedirectWithFlash($"/people/{Id}", "Changes saved.");
+        }
+    }
+
+    private sealed class EditInput
+    {
+        public string? FirstName { get; set; }
+        public string? LastName { get; set; }
+        public string? Email { get; set; }
+        public string? JobTitle { get; set; }
+        public string? Department { get; set; }
+        public string? ManagerWorkerId { get; set; }
+        public string? PlannedStartDate { get; set; }
+    }
+}

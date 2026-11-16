@@ -195,3 +195,33 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--primary); o
   .card { box-shadow: none; break-inside: avoid; }
   body { background: #fff; }
 }
+
+/* ── People module (hire wizard, onboarding, documents, contracts) ─────────── */
+.section-gap { margin-top: 1rem; }
+.steps { list-style: none; display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 1.25rem; padding: 0; }
+.step { padding: .35rem .8rem; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); font-size: .9rem; color: var(--muted); }
+.step a { text-decoration: none; }
+.step-done { border-color: var(--primary); }
+.step-current { background: var(--primary); border-color: var(--primary); color: var(--on-primary); font-weight: 600; }
+.choice { border: 1px solid var(--border); border-radius: 8px; padding: .75rem 1rem; margin: 0; display: flex; flex-direction: column; gap: .6rem; min-width: 0; }
+.choice legend { font-weight: 600; font-size: .9rem; padding: 0 .3rem; }
+.choice .check { align-items: flex-start; }
+.choice .check input { margin-top: .3rem; }
+.requirement { padding: 1rem 0; border-bottom: 1px solid var(--border); }
+.requirement:first-child { padding-top: 0; }
+.requirement:last-child { border-bottom: 0; padding-bottom: 0; }
+.requirement header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: .35rem; }
+.requirement h3 { margin: 0; }
+.requirement p { margin-bottom: .4rem; overflow-wrap: anywhere; }
+.requirement .toolbar { margin: .5rem 0 0; }
+.requirement .inline, .review-form { flex-wrap: wrap; }
+.requirement input[type="file"] { max-width: 100%; }
+.review-form { margin-top: .4rem; }
+.compact-list { margin: 0; padding-left: 1.1rem; }
+.assumptions { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+.assumptions ul { margin: .4rem 0 0; padding-left: 1.2rem; }
+.assumptions li { margin-bottom: .35rem; }
+.dl dt.sub { padding-left: 1rem; font-size: .9rem; }
+.error-list { margin: -.5rem 0 1rem; padding-left: 1.2rem; }
+.hint code { overflow-wrap: anywhere; } /* a 64-character SHA-256 must wrap on a phone */
+@media print { .no-print { display: none !important; } }

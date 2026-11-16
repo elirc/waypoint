@@ -108,6 +108,22 @@ public sealed class Worker : TenantEntity
 
     public PayBasis PayBasis { get; private set; }
 
+    // ── Personal details (added by the People module; filled in by the worker during onboarding) ──
+
+    public string? Phone { get; private set; }
+
+    public DateOnly? DateOfBirth { get; private set; }
+
+    /// <summary>Free text ("Japanese", "Dual: Irish / Canadian"). Not used for any rule, only shown to HR.</summary>
+    public string? Nationality { get; private set; }
+
+    /// <summary>Home address as the worker typed it (up to 500 characters, may span lines).</summary>
+    public string? HomeAddress { get; private set; }
+
+    public string? EmergencyContactName { get; private set; }
+
+    public string? EmergencyContactPhone { get; private set; }
+
     public static Worker Create(
         Guid organizationId,
         WorkerType type,
@@ -203,6 +219,27 @@ public sealed class Worker : TenantEntity
     }
 
     public void LinkUser(Guid userId) => UserId = userId;
+
+    /// <summary>
+    /// Self-service personal details. <paramref name="today"/> is an input (rule 6) and is only used to sanity-check the birth date.
+    /// </summary>
+    public void UpdatePersonalDetails(string phone, DateOnly dateOfBirth, string? nationality, string homeAddress, string? emergencyContactName, string? emergencyContactPhone, DateOnly today)
+    {
+        Guard.Against(dateOfBirth > today.AddYears(-16), "invalid_date_of_birth", "A worker must be at least 16 years old.");
+        Guard.Against(dateOfBirth < today.AddYears(-100), "invalid_date_of_birth", "Check the year of the date of birth.");
+        Phone = Guard.NotBlank(phone, "Phone", 40);
+        DateOfBirth = dateOfBirth;
+        Nationality = Optional(nationality, "Nationality", 80);
+        HomeAddress = Guard.NotBlank(homeAddress, "Home address", 500);
+        EmergencyContactName = Optional(emergencyContactName, "Emergency contact name", 120);
+        EmergencyContactPhone = Optional(emergencyContactPhone, "Emergency contact phone", 40);
+    }
+
+    /// <summary>True once the details onboarding needs (phone, date of birth, home address) are present. A method, not a property, so EF never tries to map it.</summary>
+    public bool HasPersonalDetails() => Phone is not null && DateOfBirth is not null && HomeAddress is not null;
+
+    private static string? Optional(string? value, string name, int maxLength) =>
+        string.IsNullOrWhiteSpace(value) ? null : Guard.NotBlank(value, name, maxLength);
 
     /// <summary>True if the worker is (or was) engaged on any day of the inclusive period — the payroll eligibility test.</summary>
     public bool IsEngagedDuring(DateOnly periodStart, DateOnly periodEnd) =>

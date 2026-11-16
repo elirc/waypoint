@@ -1,0 +1,21 @@
+@* A checklist as text + status word (never colour alone). Pure presentation: the page passes the data in. *@
+<ul class="plain-list">
+    @foreach (var item in Items)
+    {
+        <li>
+            <span>
+                @item.Title
+                @if (!item.IsRequired) { <span class="muted">(optional)</span> }
+                @if (item.CompletedAt is { } at)
+                {
+                    <br /><span class="muted">@(item.CompletedByName ?? "Done") · @Fmt.Date(at)</span>
+                }
+            </span>
+            <Badge Text="@(item.Status == ChecklistStatus.Done ? "Done" : "To do")" Tone="@(item.Status == ChecklistStatus.Done ? "success" : "neutral")" />
+        </li>
+    }
+</ul>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<ChecklistItemDto> Items { get; set; } = [];
+}

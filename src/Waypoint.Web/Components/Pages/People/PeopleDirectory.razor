@@ -1,0 +1,129 @@
+@page "/people"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.WorkersRead)]
+@inherits AppPage
+@using Waypoint.Application.People
+@inject ListWorkers ListUseCase
+
+<PageHeader Title="People" Subtitle="@(CurrentUser.Role == OrgRole.PeopleManager ? "Your direct reports." : "Everyone your organization employs or contracts through Waypoint.")">
+    @if (CurrentUser.Can(Permissions.WorkersManage))
+    {
+        <a class="btn btn-primary" href="/hire">Hire someone</a>
+    }
+</PageHeader>
+
+<form method="get" action="/people" class="toolbar" role="search">
+    <div class="field">
+        <label for="search">Search</label>
+        <input id="search" name="search" type="search" value="@Search" maxlength="100" placeholder="Name, email, title or department" />
+    </div>
+    <div class="field">
+        <label for="status">Status</label>
+        <select id="status" name="status">
+            <option value="">Any status</option>
+            @foreach (var option in Enum.GetValues<WorkerStatus>())
+            {
+                <option value="@option" selected="@(option == status)">@Fmt.Label(option)</option>
+            }
+        </select>
+    </div>
+    <div class="field">
+        <label for="type">Type</label>
+        <select id="type" name="type">
+            <option value="">Any type</option>
+            @foreach (var option in Enum.GetValues<WorkerType>())
+            {
+                <option value="@option" selected="@(option == type)">@PeopleUi.TypeLabel(option)</option>
+            }
+        </select>
+    </div>
+    <div class="field">
+        <label for="country">Country</label>
+        <select id="country" name="country">
+            <option value="">Any country</option>
+            @foreach (var option in CountryCatalog.All)
+            {
+                <option value="@option.Code" selected="@(option.Code == Country)">@option.Name</option>
+            }
+        </select>
+    </div>
+    <button type="submit" class="btn">Filter</button>
+    @if (IsFiltered)
+    {
+        <a class="btn btn-ghost" href="/people">Clear</a>
+    }
+</form>
+
+@if (workers is not null)
+{
+    <Card Flush="true">
+        @if (workers.TotalCount == 0)
+        {
+            @if (IsFiltered)
+            {
+                <EmptyState Title="No one matches these filters" Message="Try a different search or clear the filters.">
+                    <a class="btn" href="/people">Clear filters</a>
+                </EmptyState>
+            }
+            else if (CurrentUser.Role == OrgRole.PeopleManager)
+            {
+                <EmptyState Title="No direct reports yet" Message="People appear here when HR sets you as their manager." />
+            }
+            else
+            {
+                <EmptyState Title="No workers yet" Message="Hire your first employee or contractor to get started.">
+                    @if (CurrentUser.Can(Permissions.WorkersManage))
+                    {
+                        <a class="btn btn-primary" href="/hire">Hire someone</a>
+                    }
+                </EmptyState>
+            }
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead>
+                        <tr><th>Name</th><th>Role</th><th>Country</th><th>Type</th><th>Status</th><th>Start date</th><th>Manager</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var worker in workers.Items)
+                        {
+                            <tr>
+                                <td><a href="/people/@worker.Id">@worker.FullName</a><br /><span class="muted">@worker.Email</span></td>
+                                <td>@worker.JobTitle @if (worker.Department is not null) { <br /><span class="muted">@worker.Department</span> }</td>
+                                <td>@Fmt.Country(worker.CountryCode)</td>
+                                <td>@PeopleUi.TypeLabel(worker.Type)</td>
+                                <td><Badge Value="@worker.Status" /></td>
+                                <td>@Fmt.Date(worker.StartDate)</td>
+                                <td>@(worker.ManagerName ?? "—")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="@workers.Page" TotalPages="@workers.TotalPages" TotalCount="@workers.TotalCount" />
+}
+
+@code {
+    private PagedResult<WorkerListItemDto>? workers;
+    private WorkerStatus? status;
+    private WorkerType? type;
+
+    [SupplyParameterFromQuery(Name = "search")] private string? Search { get; set; }
+    [SupplyParameterFromQuery(Name = "status")] private string? StatusText { get; set; }
+    [SupplyParameterFromQuery(Name = "type")] private string? TypeText { get; set; }
+    [SupplyParameterFromQuery(Name = "country")] private string? Country { get; set; }
+    [SupplyParameterFromQuery(Name = "page")] private int? PageNumber { get; set; }
+
+    private bool IsFiltered => !string.IsNullOrWhiteSpace(Search) || status is not null || type is not null || !string.IsNullOrWhiteSpace(Country);
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Query strings are user input: an unknown status is ignored, not an error page.
+        status = PeopleUi.Enum<WorkerStatus>(StatusText);
+        type = PeopleUi.Enum<WorkerType>(TypeText);
+        await LoadAsync(async () => workers = await ListUseCase.Handle(new WorkerFilter(Search, status, type, Country), new PageRequest(PageNumber ?? 1), Ct));
+    }
+}

@@ -1,0 +1,390 @@
+@page "/me/profile"
+@attribute [Authorize(Policy = Policies.WorkerPortal)]
+@inherits AppPage
+@inject GetMyProfile ProfileUseCase
+@inject GetMyContract ContractUseCase
+@inject UpdateMyPersonalDetails DetailsUseCase
+@inject SaveMyBankDetails BankUseCase
+@inject UploadWorkerDocument UploadUseCase
+@inject SignContract SignUseCase
+
+@if (profile is not null)
+{
+    <PageHeader Title="Profile &amp; contract" Subtitle="@($"{profile.JobTitle} · {Fmt.Country(profile.CountryCode)}")">
+        <Badge Value="@profile.Status" />
+    </PageHeader>
+
+    <FormErrors Error="@Error" />
+    @if (tab == "documents")
+    {
+        <FieldErrorList Errors="FieldErrors" />
+    }
+
+    <nav class="tabs no-print" aria-label="Profile sections">
+        @foreach (var (key, label) in Tabs)
+        {
+            <a class="tab @(tab == key ? "active" : null)" href="@TabUrl(key)" aria-current="@(tab == key ? "page" : null)">@label</a>
+        }
+    </nav>
+
+    @if (tab == "overview")
+    {
+        @if (profile.Onboarding.Started && profile.Status == WorkerStatus.Onboarding)
+        {
+            <Card Title="@($"Your onboarding · {profile.Onboarding.Done} of {profile.Onboarding.Total} complete")">
+                <ul class="plain-list">
+                    @foreach (var task in profile.Onboarding.Tasks)
+                    {
+                        var done = task.Status == ChecklistStatus.Done;
+                        <li>
+                            <span>@if (done) { @task.Title } else { <a href="@TabUrl(TaskTab(task.Kind))">@task.Title</a> }</span>
+                            <Badge Text="@(done ? "Done" : "To do")" Tone="@(done ? "success" : "neutral")" />
+                        </li>
+                    }
+                    @foreach (var requirement in profile.Onboarding.Requirements.Where(r => !r.IsWaived))
+                    {
+                        <li>
+                            <span><a href="@TabUrl("documents")">Upload: @requirement.Label</a></span>
+                            <Badge Text="@PeopleUi.Label(requirement.Status)" Tone="@PeopleUi.Tone(requirement.Status)" />
+                        </li>
+                    }
+                </ul>
+                <p class="hint section-gap">Once everything is done and your documents are approved, HR confirms your start date of @Fmt.Date(profile.StartDate).</p>
+            </Card>
+        }
+
+        <Card Title="Your engagement">
+            <dl class="dl">
+                <dt>Name</dt><dd>@profile.FullName</dd>
+                <dt>Work email</dt><dd>@profile.Email</dd>
+                <dt>Job title</dt><dd>@profile.JobTitle</dd>
+                <dt>Department</dt><dd>@(profile.Department ?? "—")</dd>
+                <dt>Manager</dt><dd>@(profile.ManagerName ?? "—")</dd>
+                <dt>Engagement</dt><dd>@PeopleUi.TypeLabel(profile.Type) in @Fmt.Country(profile.CountryCode)</dd>
+                <dt>Compensation</dt><dd>@PeopleUi.Pay(profile.Compensation, profile.PayBasis)</dd>
+                <dt>@(profile.Status is WorkerStatus.Draft or WorkerStatus.Onboarding ? "Planned start" : "Start date")</dt><dd>@Fmt.Date(profile.StartDate)</dd>
+                @if (profile.EndDate is not null)
+                {
+                    <dt>Last working day</dt><dd>@Fmt.Date(profile.EndDate)</dd>
+                }
+            </dl>
+            <p class="hint section-gap">Something wrong here? Your HR team can correct your employment record.</p>
+        </Card>
+    }
+    else if (tab == "details")
+    {
+        <Card Title="Personal details">
+            <form method="post" @formname="details" @onsubmit="SaveDetailsAsync" class="form form-wide">
+                <AntiforgeryToken />
+                <div class="grid-2">
+                    <Field Label="Phone" For="phone" Errors="FieldErrors" Key="phone">
+                        <input id="phone" name="Details.Phone" type="tel" value="@Details.Phone" maxlength="40" required autocomplete="tel" />
+                    </Field>
+                    <Field Label="Date of birth" For="dob" Errors="FieldErrors" Key="dateOfBirth">
+                        <input id="dob" name="Details.DateOfBirth" type="date" value="@Details.DateOfBirth" required autocomplete="bday" />
+                    </Field>
+                    <Field Label="Nationality" For="nationality" Errors="FieldErrors" Key="nationality" Optional="true">
+                        <input id="nationality" name="Details.Nationality" value="@Details.Nationality" maxlength="80" />
+                    </Field>
+                </div>
+                <Field Label="Home address" For="address" Errors="FieldErrors" Key="homeAddress" Hint="Street, city, postal code and country.">
+                    <textarea id="address" name="Details.HomeAddress" rows="3" maxlength="500" required autocomplete="street-address">@Details.HomeAddress</textarea>
+                </Field>
+                <div class="grid-2">
+                    <Field Label="Emergency contact name" For="ecName" Errors="FieldErrors" Key="emergencyContactName" Optional="true">
+                        <input id="ecName" name="Details.EmergencyContactName" value="@Details.EmergencyContactName" maxlength="120" />
+                    </Field>
+                    <Field Label="Emergency contact phone" For="ecPhone" Errors="FieldErrors" Key="emergencyContactPhone" Optional="true">
+                        <input id="ecPhone" name="Details.EmergencyContactPhone" type="tel" value="@Details.EmergencyContactPhone" maxlength="40" />
+                    </Field>
+                </div>
+                <button type="submit" class="btn btn-primary" disabled="@(profile.Status == WorkerStatus.Ended)">Save details</button>
+            </form>
+        </Card>
+    }
+    else if (tab == "bank")
+    {
+        <Card Title="Bank details">
+            @if (profile.BankDetails is { } bank)
+            {
+                <dl class="dl">
+                    <dt>On file</dt><dd>@bank.BankName, account @bank.MaskedAccount (@bank.Currency)</dd>
+                    <dt>Account holder</dt><dd>@bank.AccountHolderName</dd>
+                    <dt>Last updated</dt><dd>@Fmt.Date(bank.UpdatedAt)</dd>
+                </dl>
+                <p class="hint section-gap">For your security the full number is never shown again. To change it, enter the new details below; you and the payroll team are notified of every change.</p>
+            }
+            else
+            {
+                <p>Tell us where to pay you. Only you can enter or change these details.</p>
+            }
+            <form method="post" @formname="bank" @onsubmit="SaveBankAsync" class="form form-wide" autocomplete="off">
+                <AntiforgeryToken />
+                <div class="grid-2">
+                    <Field Label="Account holder" For="holder" Errors="FieldErrors" Key="accountHolderName" Hint="Exactly as the bank has it.">
+                        <input id="holder" name="Bank.AccountHolderName" value="@(Bank.AccountHolderName ?? profile.FullName)" maxlength="120" required />
+                    </Field>
+                    <Field Label="Bank name" For="bankName" Errors="FieldErrors" Key="bankName">
+                        <input id="bankName" name="Bank.BankName" value="@Bank.BankName" maxlength="120" required />
+                    </Field>
+                    <Field Label="Country of the bank" For="bankCountry" Errors="FieldErrors" Key="bankCountryCode">
+                        <select id="bankCountry" name="Bank.BankCountryCode" required><HqCountryOptions Selected="@(Bank.BankCountryCode ?? profile.CountryCode)" /></select>
+                    </Field>
+                    <Field Label="Account currency" For="bankCurrency" Errors="FieldErrors" Key="currency">
+                        <select id="bankCurrency" name="Bank.Currency"><CurrencyOptions Selected="@(Bank.Currency ?? profile.Compensation.Currency)" /></select>
+                    </Field>
+                    <Field Label="IBAN or account number" For="account" Errors="FieldErrors" Key="accountNumber" Hint="Spaces are fine. IBANs are checked for typos.">
+                        <input id="account" name="Bank.AccountNumber" value="" maxlength="42" required autocomplete="off" />
+                    </Field>
+                    <Field Label="Routing code" For="routing" Errors="FieldErrors" Key="routingCode" Optional="true" Hint="BIC/SWIFT, sort code, routing or branch number.">
+                        <input id="routing" name="Bank.RoutingCode" value="" maxlength="24" autocomplete="off" />
+                    </Field>
+                </div>
+                <button type="submit" class="btn btn-primary" disabled="@(profile.Status == WorkerStatus.Ended)">@(profile.BankDetails is null ? "Save bank details" : "Replace bank details")</button>
+            </form>
+        </Card>
+    }
+    else if (tab == "documents")
+    {
+        <Card Title="Your documents">
+            @if (profile.Onboarding.Requirements.Count == 0)
+            {
+                <EmptyState Title="Nothing to upload" Message="If HR needs a document from you, it will be listed here and you will get a notification." />
+            }
+            @foreach (var requirement in profile.Onboarding.Requirements)
+            {
+                <section class="requirement">
+                    <header>
+                        <h3>@requirement.Label</h3>
+                        <Badge Text="@PeopleUi.Label(requirement.Status)" Tone="@PeopleUi.Tone(requirement.Status)" />
+                    </header>
+                    <p class="muted">@requirement.Help</p>
+                    @if (requirement.IsWaived)
+                    {
+                        <p>You do not need to provide this: @requirement.WaivedReason</p>
+                    }
+                    else
+                    {
+                        @if (requirement.Approved is { } approved)
+                        {
+                            <p>On file: <a href="/files/@approved.FileId">@approved.FileName</a>@if (requirement.ExpiresOn is { } expires) { <span> · @(requirement.Status == ComplianceStatus.Expired ? "expired" : "valid until") @Fmt.Date(expires)</span> }</p>
+                        }
+                        @if (requirement.Pending is { } pending)
+                        {
+                            <p>In review: <a href="/files/@pending.FileId">@pending.FileName</a> <span class="muted">· uploaded @Fmt.Date(pending.UploadedAt)</span></p>
+                        }
+                        else if (requirement.LastRejectionReason is not null)
+                        {
+                            <Alert Kind="warning">Your last upload was not accepted: @requirement.LastRejectionReason</Alert>
+                        }
+                        @if (profile.Status != WorkerStatus.Ended)
+                        {
+                            <form method="post" enctype="multipart/form-data" @formname="@($"upload-{requirement.Id}")" @onsubmit="() => UploadAsync(requirement.Id)" class="toolbar">
+                                <AntiforgeryToken />
+                                <div class="field">
+                                    <label for="@($"file-{requirement.Id}")">@(requirement.Approved is null && requirement.Pending is null ? "File" : "Replace with a new file") <span class="muted">(PDF, PNG or JPEG, up to 10 MB)</span></label>
+                                    <input id="@($"file-{requirement.Id}")" type="file" name="file" accept="application/pdf,image/png,image/jpeg" required />
+                                </div>
+                                <div class="field">
+                                    <label for="@($"exp-{requirement.Id}")">Expiry date @if (!requirement.ExpiryRequired) { <span class="muted">(if it has one)</span> }</label>
+                                    <input id="@($"exp-{requirement.Id}")" type="date" name="Upload.ExpiresOn" required="@requirement.ExpiryRequired" />
+                                </div>
+                                <button type="submit" class="btn">Upload</button>
+                            </form>
+                        }
+                    }
+                </section>
+            }
+        </Card>
+    }
+    else if (tab == "contract")
+    {
+        @if (contract is null)
+        {
+            <Card>
+                <EmptyState Title="No agreement to show yet" Message="When your agreement is ready to sign you will get a notification and it will appear here." />
+            </Card>
+        }
+        else
+        {
+            @if (contract.Status == ContractStatus.AwaitingSignature)
+            {
+                <Alert Kind="warning">
+                    Version @contract.CurrentVersion is waiting for your signature. Read it in full, then sign at the bottom of this page.
+                    @if (contract.ActiveVersion > 0) { <span>Your current terms (version @contract.ActiveVersion) stay in force until you sign.</span> }
+                </Alert>
+            }
+            else if (contract.Status == ContractStatus.AwaitingCountersignature)
+            {
+                <Alert Kind="info">You signed version @contract.CurrentVersion on @Fmt.DateTime(contract.WorkerSignedAt). It is waiting for the company's signature.</Alert>
+            }
+            else if (contract.Status == ContractStatus.Terminated)
+            {
+                <Alert Kind="warning">This agreement ended on @Fmt.Date(contract.TerminatedAt ?? default).</Alert>
+            }
+
+            <Card Title="@($"{PeopleUi.ContractKindLabel(contract.Kind)} — version {contract.ShownVersion}")">
+                <ContractDocument Body="@contract.Body" />
+                <p class="hint section-gap">Document fingerprint (SHA-256): <code>@contract.ContentHash</code>. Use your browser's print command to print or save a copy.</p>
+            </Card>
+
+            @if (contract.Status == ContractStatus.AwaitingSignature)
+            {
+                <Card Title="Sign the agreement" Class="no-print">
+                    <form method="post" @formname="sign" @onsubmit="SignAsync" class="form">
+                        <AntiforgeryToken />
+                        <input type="hidden" name="Sign.ContentHash" value="@contract.ContentHash" />
+                        <div class="field @(FieldErrors.ContainsKey("agreed") ? "field-invalid" : null)">
+                            <label class="check" for="agreed"><input id="agreed" type="checkbox" name="Sign.Agreed" value="true" checked="@Sign.Agreed" required /> I have read this agreement and I agree to be bound by it.</label>
+                            @if (FieldErrors.TryGetValue("agreed", out var agreedErrors)) { <p class="field-error">@agreedErrors[0]</p> }
+                        </div>
+                        <Field Label="Type your full name to sign" For="typedName" Errors="FieldErrors" Key="typedName" Hint="@($"Exactly as it appears in the agreement: {profile.FullName}")">
+                            <input id="typedName" name="Sign.TypedName" value="@Sign.TypedName" autocomplete="off" required />
+                        </Field>
+                        <p class="hint">Signing records your name, the date and time, your IP address and the fingerprint of the text above. It has the same effect as a handwritten signature.</p>
+                        <button type="submit" class="btn btn-primary">Sign agreement</button>
+                    </form>
+                </Card>
+            }
+
+            @if (contract.Signatures.Count > 0)
+            {
+                <Card Title="Signatures" Flush="true">
+                    <div class="table-wrap">
+                        <table class="table">
+                            <thead><tr><th>Version</th><th>Signed by</th><th>When</th></tr></thead>
+                            <tbody>
+                                @foreach (var signature in contract.Signatures)
+                                {
+                                    <tr><td>v@(signature.VersionNumber)</td><td>@signature.SignerName <span class="muted">(@(signature.Role == SignerRole.Worker ? "you" : "company"))</span></td><td>@Fmt.DateTime(signature.SignedAt)</td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </Card>
+            }
+        }
+    }
+}
+
+@code {
+    private static readonly (string Key, string Label)[] Tabs =
+        [("overview", "Overview"), ("details", "Personal details"), ("bank", "Bank details"), ("documents", "Documents"), ("contract", "Contract")];
+
+    private MyProfileDto? profile;
+    private ContractDetailDto? contract;
+    private string tab = "overview";
+
+    [SupplyParameterFromQuery(Name = "tab")] private string? TabText { get; set; }
+
+    [SupplyParameterFromForm(FormName = "details")] private DetailsInput Details { get; set; } = null!;
+    [SupplyParameterFromForm(FormName = "bank")] private BankInput Bank { get; set; } = null!;
+    [SupplyParameterFromForm(FormName = "sign")] private SignInput Sign { get; set; } = null!;
+    // No FormName: bound for whichever "upload-…" form was posted.
+    [SupplyParameterFromForm] private UploadInput Upload { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Bank ??= new();
+        Sign ??= new();
+        Upload ??= new();
+        tab = Tabs.Any(t => t.Key == TabText) ? TabText! : "overview";
+        await LoadAsync(async () =>
+        {
+            profile = await ProfileUseCase.Handle(Ct);
+            contract = tab == "contract" ? await ContractUseCase.Handle(Ct) : null;
+        });
+        if (profile is not null)
+        {
+            var saved = profile.PersonalDetails;
+            Details ??= new()
+            {
+                Phone = saved.Phone, DateOfBirth = Fmt.IsoDate(saved.DateOfBirth), Nationality = saved.Nationality, HomeAddress = saved.HomeAddress,
+                EmergencyContactName = saved.EmergencyContactName, EmergencyContactPhone = saved.EmergencyContactPhone,
+            };
+        }
+    }
+
+    private static string TabUrl(string key) => key == "overview" ? "/me/profile" : $"/me/profile?tab={key}";
+
+    private static string TaskTab(string kind) => kind switch
+    {
+        ChecklistKinds.PersonalDetails => "details",
+        ChecklistKinds.BankDetails => "bank",
+        _ => "contract",
+    };
+
+    private async Task SaveDetailsAsync()
+    {
+        var command = new UpdatePersonalDetailsCommand(Details.Phone, PeopleUi.Date(Details.DateOfBirth), Details.Nationality, Details.HomeAddress, Details.EmergencyContactName, Details.EmergencyContactPhone);
+        if (await SubmitAsync(() => DetailsUseCase.Handle(command, Ct)))
+        {
+            RedirectWithFlash(TabUrl("details"), "Personal details saved.");
+        }
+    }
+
+    private async Task SaveBankAsync()
+    {
+        var command = new SaveBankDetailsCommand(Bank.AccountHolderName, Bank.BankName, Bank.BankCountryCode, Bank.Currency, Bank.AccountNumber, Bank.RoutingCode);
+        if (await SubmitAsync(() => BankUseCase.Handle(command, Ct)))
+        {
+            RedirectWithFlash(TabUrl("bank"), "Bank details saved.");
+        }
+    }
+
+    private async Task UploadAsync(Guid requirementId)
+    {
+        var file = HttpContext?.Request.HasFormContentType == true ? HttpContext.Request.Form.Files.GetFile("file") : null;
+        await using var stream = file?.OpenReadStream() ?? Stream.Null;
+        if (await SubmitAsync(() => UploadUseCase.Handle(new UploadDocumentCommand(requirementId, stream, file?.FileName, file?.ContentType, PeopleUi.Date(Upload.ExpiresOn)), Ct)))
+        {
+            RedirectWithFlash(TabUrl("documents"), "Document uploaded. HR will review it.");
+        }
+    }
+
+    private async Task SignAsync()
+    {
+        if (contract is null)
+        {
+            return;
+        }
+
+        var command = new SignContractCommand(contract.Id, Sign.TypedName, Sign.ContentHash, Sign.Agreed, PeopleUi.ClientIp(HttpContext), PeopleUi.UserAgent(HttpContext));
+        if (await SubmitAsync(() => SignUseCase.Handle(command, Ct)))
+        {
+            RedirectWithFlash(TabUrl("contract"), "Agreement signed. You will be notified when the company has countersigned.");
+        }
+    }
+
+    private sealed class DetailsInput
+    {
+        public string? Phone { get; set; }
+        public string? DateOfBirth { get; set; }
+        public string? Nationality { get; set; }
+        public string? HomeAddress { get; set; }
+        public string? EmergencyContactName { get; set; }
+        public string? EmergencyContactPhone { get; set; }
+    }
+
+    private sealed class BankInput
+    {
+        public string? AccountHolderName { get; set; }
+        public string? BankName { get; set; }
+        public string? BankCountryCode { get; set; }
+        public string? Currency { get; set; }
+        public string? AccountNumber { get; set; }
+        public string? RoutingCode { get; set; }
+    }
+
+    private sealed class SignInput
+    {
+        public string? TypedName { get; set; }
+        public string? ContentHash { get; set; }
+        public bool Agreed { get; set; }
+    }
+
+    private sealed class UploadInput
+    {
+        public string? ExpiresOn { get; set; }
+    }
+}

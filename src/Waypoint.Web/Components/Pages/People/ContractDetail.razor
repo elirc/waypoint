@@ -1,0 +1,245 @@
+@page "/contracts/{Id:guid}"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.ContractsManage)]
+@inherits AppPage
+@inject GetContract GetUseCase
+@inject SendContract SendUseCase
+@inject CountersignContract CountersignUseCase
+@inject AmendContract AmendUseCase
+@inject TerminateContract TerminateUseCase
+
+@if (contract is not null)
+{
+    var viewingCurrent = contract.ShownVersion == contract.CurrentVersion;
+    <PageHeader Title="@($"{PeopleUi.ContractKindLabel(contract.Kind)} — {contract.WorkerName}")" Subtitle="@($"{contract.JobTitle} · {Fmt.Country(contract.CountryCode)}")" BackHref="/contracts" BackText="Contracts">
+        <Badge Value="@contract.Status" />
+        <a class="btn" href="/people/@contract.WorkerId">Worker profile</a>
+    </PageHeader>
+
+    <FormErrors Error="@Error" />
+
+    @if (viewingCurrent)
+    {
+        @switch (contract.Status)
+        {
+            case ContractStatus.Draft:
+                <Card Title="Next step: send for signature" Class="no-print">
+                    <p>@contract.WorkerName will be asked to read and sign version @contract.CurrentVersion in their portal. Starting onboarding from their profile does this for you and invites them at the same time.</p>
+                    <ActionForm Name="send" Label="Send for signature" Class="btn-primary" OnSubmit="SendAsync" />
+                </Card>
+                break;
+            case ContractStatus.AwaitingSignature:
+                <Alert Kind="info">Waiting for @contract.WorkerName to sign version @contract.CurrentVersion (sent @Fmt.Date(contract.SentAt ?? default)).@(contract.ActiveVersion > 0 ? $" Version {contract.ActiveVersion} stays in force until then." : "")</Alert>
+                break;
+            case ContractStatus.AwaitingCountersignature:
+                <Card Title="Next step: countersign" Class="no-print">
+                    <p>@contract.WorkerName signed version @contract.CurrentVersion on @Fmt.DateTime(contract.WorkerSignedAt). Sign for the company to put it in force.</p>
+                    <form method="post" @formname="countersign" @onsubmit="CountersignAsync" class="form">
+                        <AntiforgeryToken />
+                        <input type="hidden" name="Sign.ContentHash" value="@contract.ContentHash" />
+                        <Field Label="Type your full name to sign" For="typedName" Errors="FieldErrors" Key="typedName" Hint="@($"Signing as {CurrentUser.DisplayName}. Your name, the time and your IP address are recorded with the document's fingerprint.")">
+                            <input id="typedName" name="Sign.TypedName" value="@Sign.TypedName" autocomplete="off" required />
+                        </Field>
+                        <button type="submit" class="btn btn-primary">Countersign</button>
+                    </form>
+                </Card>
+                break;
+            case ContractStatus.Terminated:
+                <Alert Kind="warning">Terminated on @Fmt.Date(contract.TerminatedAt ?? default): @contract.TerminationReason</Alert>
+                break;
+        }
+    }
+    else
+    {
+        <Alert Kind="info">You are reading version @contract.ShownVersion. <a href="/contracts/@Id">Go to the current version (v@(contract.CurrentVersion))</a>.</Alert>
+    }
+
+    <Card Title="@($"Agreement text — version {contract.ShownVersion}")">
+        <ContractDocument Body="@contract.Body" />
+        <p class="hint section-gap">Document fingerprint (SHA-256): <code>@contract.ContentHash</code>. To print or save as PDF use your browser's print command; navigation and buttons are left out.</p>
+    </Card>
+
+    <div class="grid-2">
+        <Card Title="Signatures" Flush="true">
+            @if (contract.Signatures.Count == 0)
+            {
+                <EmptyState Title="Not signed yet" Message="Signatures appear here with the time, IP address and the fingerprint of the text that was signed." />
+            }
+            else
+            {
+                <div class="table-wrap">
+                    <table class="table">
+                        <thead><tr><th>Version</th><th>Signed by</th><th>When</th><th>From</th><th>Fingerprint</th></tr></thead>
+                        <tbody>
+                            @foreach (var signature in contract.Signatures)
+                            {
+                                <tr>
+                                    <td>v@(signature.VersionNumber)</td>
+                                    <td>@signature.SignerName<br /><span class="muted">@(signature.Role == SignerRole.Worker ? "Worker" : "Company")</span></td>
+                                    <td>@Fmt.DateTime(signature.SignedAt)</td>
+                                    <td>@signature.IpAddress</td>
+                                    <td><code title="@signature.ContentHash">@PeopleUi.ShortHash(signature.ContentHash)</code></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </Card>
+
+        <Card Title="Versions" Flush="true">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Version</th><th>What changed</th><th>Created</th></tr></thead>
+                    <tbody>
+                        @foreach (var version in contract.Versions)
+                        {
+                            <tr>
+                                <td>
+                                    <a href="/contracts/@Id?version=@version.VersionNumber">v@(version.VersionNumber)</a>
+                                    @if (version.VersionNumber == contract.ActiveVersion && contract.Status != ContractStatus.Terminated) { <Badge Text="In force" Tone="success" /> }
+                                </td>
+                                <td>@version.ChangeSummary</td>
+                                <td>@Fmt.Date(version.CreatedAt)<br /><span class="muted">@version.CreatedByName</span></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </Card>
+    </div>
+
+    @if (viewingCurrent && contract.Status != ContractStatus.Terminated)
+    {
+        <Card Title="Amend the agreement" Class="no-print">
+            <p class="muted">An amendment creates version @(contract.CurrentVersion + 1).@(contract.Status == ContractStatus.Draft ? "" : $" {contract.WorkerName} must sign it again; until then the last fully signed version stays in force.") Pay changes are made from the worker's Compensation tab.</p>
+            <form method="post" @formname="amend" @onsubmit="AmendAsync" class="form form-wide">
+                <AntiforgeryToken />
+                <div class="grid-2">
+                    <Field Label="Job title" For="jobTitle" Errors="FieldErrors" Key="jobTitle">
+                        <input id="jobTitle" name="Amend.JobTitle" value="@Amend.JobTitle" maxlength="120" required />
+                    </Field>
+                    <Field Label="Notice period (days)" For="notice" Errors="FieldErrors" Key="noticePeriodDays">
+                        <input id="notice" name="Amend.NoticePeriodDays" inputmode="numeric" value="@Amend.NoticePeriodDays" required />
+                    </Field>
+                    @if (contract.Kind == ContractKind.Employment)
+                    {
+                        <Field Label="Probation (days)" For="probation" Errors="FieldErrors" Key="probationDays">
+                            <input id="probation" name="Amend.ProbationDays" inputmode="numeric" value="@Amend.ProbationDays" required />
+                        </Field>
+                        <Field Label="Paid leave (days a year)" For="leave" Errors="FieldErrors" Key="paidLeaveDays">
+                            <input id="leave" name="Amend.PaidLeaveDays" inputmode="numeric" value="@Amend.PaidLeaveDays" required />
+                        </Field>
+                    }
+                </div>
+                @if (contract.Kind == ContractKind.Contractor)
+                {
+                    <Field Label="Scope of work" For="scope" Errors="FieldErrors" Key="scopeOfWork">
+                        <textarea id="scope" name="Amend.ScopeOfWork" rows="4" maxlength="2000">@Amend.ScopeOfWork</textarea>
+                    </Field>
+                }
+                <Field Label="Summary of the change" For="summary" Errors="FieldErrors" Key="changeSummary" Hint="Shown to the worker and in the version history, e.g. &quot;Promotion to Staff Engineer&quot;.">
+                    <input id="summary" name="Amend.ChangeSummary" value="@Amend.ChangeSummary" maxlength="300" required />
+                </Field>
+                <button type="submit" class="btn">Issue amendment</button>
+            </form>
+        </Card>
+
+        @if (contract.WorkerStatus is WorkerStatus.Draft or WorkerStatus.Onboarding or WorkerStatus.Ended)
+        {
+            <Card Title="@(contract.WorkerStatus == WorkerStatus.Ended ? "Close the agreement" : "Withdraw the agreement")" Class="no-print">
+                <form method="post" @formname="terminate" @onsubmit="TerminateAsync" class="form form-wide">
+                    <AntiforgeryToken />
+                    <Field Label="Reason" For="reason" Errors="FieldErrors" Key="reason" Hint="This cannot be undone. A terminated agreement cannot be signed or amended.">
+                        <input id="reason" name="Terminate.Reason" value="@Terminate.Reason" maxlength="500" required />
+                    </Field>
+                    <button type="submit" class="btn btn-danger">Terminate agreement</button>
+                </form>
+            </Card>
+        }
+        else
+        {
+            <p class="muted">To end this agreement, start offboarding from <a href="/people/@contract.WorkerId">the worker's profile</a>; it terminates automatically after the last working day.</p>
+        }
+    }
+}
+
+@code {
+    private ContractDetailDto? contract;
+
+    [Parameter] public Guid Id { get; set; }
+    [SupplyParameterFromQuery(Name = "version")] private int? Version { get; set; }
+
+    [SupplyParameterFromForm(FormName = "countersign")] private SignInput Sign { get; set; } = null!;
+    [SupplyParameterFromForm(FormName = "amend")] private AmendInput Amend { get; set; } = null!;
+    [SupplyParameterFromForm(FormName = "terminate")] private TerminateInput Terminate { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Sign ??= new();
+        Terminate ??= new();
+        await LoadAsync(async () => contract = await GetUseCase.Handle(Id, Version, Ct));
+        if (contract is not null)
+        {
+            Amend ??= new()
+            {
+                JobTitle = contract.JobTitle, NoticePeriodDays = contract.NoticePeriodDays.ToString(), ProbationDays = contract.ProbationDays.ToString(),
+                PaidLeaveDays = contract.PaidLeaveDays.ToString(), ScopeOfWork = contract.ScopeOfWork,
+            };
+        }
+    }
+
+    private async Task SendAsync()
+    {
+        if (await SubmitAsync(() => SendUseCase.Handle(Id, Ct)))
+        {
+            RedirectWithFlash($"/contracts/{Id}", "Sent for signature.");
+        }
+    }
+
+    private async Task CountersignAsync()
+    {
+        var command = new CountersignContractCommand(Id, Sign.TypedName, Sign.ContentHash, PeopleUi.ClientIp(HttpContext), PeopleUi.UserAgent(HttpContext));
+        if (await SubmitAsync(() => CountersignUseCase.Handle(command, Ct)))
+        {
+            RedirectWithFlash($"/contracts/{Id}", "Countersigned. The agreement is in force.");
+        }
+    }
+
+    private async Task AmendAsync()
+    {
+        var command = new AmendContractCommand(Id, Amend.JobTitle, PeopleUi.Int(Amend.ProbationDays), PeopleUi.Int(Amend.NoticePeriodDays), PeopleUi.Int(Amend.PaidLeaveDays), Amend.ScopeOfWork, Amend.ChangeSummary);
+        if (await SubmitAsync(() => AmendUseCase.Handle(command, Ct)))
+        {
+            RedirectWithFlash($"/contracts/{Id}", "Amendment issued.");
+        }
+    }
+
+    private async Task TerminateAsync()
+    {
+        if (await SubmitAsync(() => TerminateUseCase.Handle(new TerminateContractCommand(Id, Terminate.Reason), Ct)))
+        {
+            RedirectWithFlash($"/contracts/{Id}", "Agreement terminated.");
+        }
+    }
+
+    private sealed class SignInput
+    {
+        public string? TypedName { get; set; }
+        public string? ContentHash { get; set; }
+    }
+
+    private sealed class AmendInput
+    {
+        public string? JobTitle { get; set; }
+        public string? ProbationDays { get; set; }
+        public string? NoticePeriodDays { get; set; }
+        public string? PaidLeaveDays { get; set; }
+        public string? ScopeOfWork { get; set; }
+        public string? ChangeSummary { get; set; }
+    }
+
+    private sealed class TerminateInput
+    {
+        public string? Reason { get; set; }
+    }
+}

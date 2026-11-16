@@ -1,0 +1,75 @@
+@page "/hire"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.WorkersManage)]
+@inherits AppPage
+@inject ListHireDrafts ListUseCase
+@inject StartHireDraft StartUseCase
+@inject EditHireDraft EditUseCase
+
+<PageHeader Title="Hire" Subtitle="Add an employee through the Employer of Record, or engage a contractor. Your progress is saved after every step." />
+
+<FormErrors Error="@Error" />
+
+<Card Title="Start a new hire">
+    <p>Five short steps: engagement and country, the person and role, compensation and start date, contract terms, review. Not sure what it will cost? Try the <a href="/tools/cost-calculator">cost calculator</a> first — a saved quote can be turned into a hire.</p>
+    <ActionForm Name="start-hire" Label="Start a new hire" Class="btn-primary" OnSubmit="StartAsync" />
+</Card>
+
+@if (drafts is not null)
+{
+    <Card Title="Hires in progress" Flush="true">
+        @if (drafts.TotalCount == 0)
+        {
+            <EmptyState Title="No hires in progress" Message="Drafts you leave unfinished wait here until you resume or discard them." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Hire</th><th>Engagement</th><th>Progress</th><th>Last edited</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var draft in drafts.Items)
+                        {
+                            <tr>
+                                <td><a href="/hire/@draft.Id">@draft.DisplayName</a>@if (draft.JobTitle is not null) { <br /><span class="muted">@draft.JobTitle</span> }</td>
+                                <td>@(draft.Type is { } type ? PeopleUi.TypeLabel(type) : "—") @if (draft.CountryCode is not null) { <span class="muted">· @Fmt.Country(draft.CountryCode)</span> }</td>
+                                <td>Step @draft.ReachedStep of @HireDraft.LastStep</td>
+                                <td>@Fmt.Date(draft.UpdatedAt)<br /><span class="muted">@draft.CreatedByName</span></td>
+                                <td class="actions">
+                                    <a class="btn btn-sm" href="/hire/@draft.Id">Resume</a>
+                                    <ActionForm Name="@($"discard-{draft.Id}")" Label="Discard" Class="btn-danger" OnSubmit="() => DiscardAsync(draft.Id)" />
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="@drafts.Page" TotalPages="@drafts.TotalPages" TotalCount="@drafts.TotalCount" />
+}
+
+@code {
+    private PagedResult<HireDraftDto>? drafts;
+
+    [SupplyParameterFromQuery(Name = "page")] private int? PageNumber { get; set; }
+
+    protected override Task OnInitializedAsync() =>
+        LoadAsync(async () => drafts = await ListUseCase.Handle(new PageRequest(PageNumber ?? 1), Ct));
+
+    private async Task StartAsync()
+    {
+        var id = Guid.Empty;
+        if (await SubmitAsync(async () => id = await StartUseCase.Handle(null, Ct)))
+        {
+            Nav.NavigateTo($"/hire/{id}");
+        }
+    }
+
+    private async Task DiscardAsync(Guid draftId)
+    {
+        if (await SubmitAsync(() => EditUseCase.DiscardAsync(draftId, Ct)))
+        {
+            RedirectWithFlash("/hire", "Draft discarded.");
+        }
+    }
+}

@@ -1,0 +1,16 @@
+@* For compact row forms that have no room for a <Field> wrapper: lists the validation messages under the banner,
+   so "Please fix the highlighted fields" is never shown with nothing highlighted. *@
+@if (Errors is { Count: > 0 })
+{
+    <ul class="error-list" role="alert">
+        @foreach (var message in Errors.Values.SelectMany(messages => messages))
+        {
+            <li class="field-error">@message</li>
+        }
+    </ul>
+}
+
+@code {
+    /// <summary>Bind to <c>FieldErrors</c> from AppPage.</summary>
+    [Parameter] public IReadOnlyDictionary<string, string[]>? Errors { get; set; }
+}
