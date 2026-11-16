@@ -1,0 +1,138 @@
+@page "/expenses"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.ExpensesApprove)]
+@inherits AppPage
+@using Waypoint.Application.Expenses
+@using Waypoint.Domain.Expenses
+@inject ExpenseQueries Queries
+@inject ManageExpenseLimits LimitsUseCase
+
+<PageHeader Title="Expenses" Subtitle="@(CurrentUser.Role == OrgRole.PeopleManager ? "Claims from your direct reports." : "Review claims. Approved claims are reimbursed in the worker's next payroll.")" />
+
+<ErrorList Error="@Error" Errors="FieldErrors" />
+
+<div class="toolbar" role="group" aria-label="Filter by status">
+    @foreach (var (label, value) in StatusFilters)
+    {
+        <a class="btn btn-sm @(value == statusFilter ? "btn-primary" : null)" href="@(value is null ? "/expenses?status=all" : $"/expenses?status={value}")">@label</a>
+    }
+</div>
+
+@if (claims is not null)
+{
+    <Card Flush="true">
+        @if (claims.Items.Count == 0)
+        {
+            <EmptyState Title="@(statusFilter == ExpenseClaimStatus.Submitted ? "No claims waiting for review" : "No claims match")" Message="Claims appear here when workers submit them from their portal." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Who</th><th>Date</th><th>Category</th><th>Description</th><th class="num">Amount</th><th>Flags</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var claim in claims.Items)
+                        {
+                            <tr>
+                                <td>@claim.WorkerName</td>
+                                <td class="nowrap">@Fmt.Date(claim.ExpenseDate)</td>
+                                <td>@Fmt.Label(claim.Category)</td>
+                                <td class="wrap">@claim.Description</td>
+                                <td class="num">@Fmt.Money(claim.Amount)</td>
+                                <td>
+                                    @if (claim.OverLimit) { <Badge Text="Over limit" Tone="warning" /> }
+                                    @if (claim.PossibleDuplicate) { <Badge Text="Possible duplicate" Tone="danger" /> }
+                                    @if (claim.ReceiptFileId is null) { <Badge Text="No receipt" Tone="neutral" /> }
+                                    @if (claim.SubmissionCount > 1) { <Badge Text="Resubmitted" Tone="info" /> }
+                                </td>
+                                <td><Badge Text="@ManageUi.Label(claim.Status)" Tone="@ManageUi.Tone(claim.Status)" /></td>
+                                <td class="actions"><a class="btn btn-sm" href="@($"/expenses/{claim.Id}")">@(claim.Status == ExpenseClaimStatus.Submitted ? "Review" : "View")</a></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="claims.Page" TotalPages="claims.TotalPages" TotalCount="claims.TotalCount" />
+}
+
+@if (limits.Count > 0)
+{
+    <Card Title="Policy limits per claim" Flush="true">
+        <div class="table-wrap">
+            <table class="table">
+                <thead><tr><th>Category</th><th class="num">Current limit</th>@if (canEditLimits) { <th>Change</th> }</tr></thead>
+                <tbody>
+                    @foreach (var limit in limits)
+                    {
+                        <tr>
+                            <td>@Fmt.Label(limit.Category)</td>
+                            <td class="num">@(limit.Amount is { } amount ? Fmt.Money(new Money(amount, limit.Currency)) : "No limit")</td>
+                            @if (canEditLimits)
+                            {
+                                <td>
+                                    <form method="post" @formname="@($"limit-{limit.Category}")" @onsubmit="() => SaveLimitAsync(limit.Category)" class="inline">
+                                        <AntiforgeryToken />
+                                        <label class="sr-only" for="@($"limit-{limit.Category}")">@Fmt.Label(limit.Category) limit in @limit.Currency</label>
+                                        <input id="@($"limit-{limit.Category}")" class="input-narrow" name="Limit.Amount" type="number" step="any" min="0" value="@ManageUi.Amount(limit.Amount)" placeholder="No limit" />
+                                        <span class="muted">@limit.Currency</span>
+                                        <button type="submit" class="btn btn-sm">Save</button>
+                                    </form>
+                                </td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </Card>
+    <p class="muted">Limits are in the organization's billing currency. A claim in another currency is compared at an indicative rate; over-limit claims need a justification. Leave a limit empty to remove it.</p>
+}
+
+@code {
+    private static readonly (string Label, ExpenseClaimStatus? Value)[] StatusFilters =
+    [
+        ("To review", ExpenseClaimStatus.Submitted), ("Approved", ExpenseClaimStatus.Approved), ("Reimbursed", ExpenseClaimStatus.Reimbursed), ("Declined", ExpenseClaimStatus.Rejected), ("All", null),
+    ];
+
+    private ExpenseClaimStatus? statusFilter = ExpenseClaimStatus.Submitted;
+    private PagedResult<ExpenseClaimDto>? claims;
+    private IReadOnlyList<ExpenseLimitDto> limits = [];
+    private bool canEditLimits;
+
+    [SupplyParameterFromQuery(Name = "status")] private string? Status { get; set; }
+    [SupplyParameterFromQuery(Name = "page")] private int? PageNumber { get; set; }
+
+    // No FormName: bound for whichever "limit-…" form was posted.
+    [SupplyParameterFromForm] private LimitInput Limit { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Limit ??= new();
+        canEditLimits = CurrentUser.Role != OrgRole.PeopleManager;
+        statusFilter = Status switch
+        {
+            null or "" => ExpenseClaimStatus.Submitted,
+            "all" => null,
+            _ => Enum.TryParse<ExpenseClaimStatus>(Status, ignoreCase: true, out var parsed) ? parsed : ExpenseClaimStatus.Submitted,
+        };
+        await LoadAsync(async () =>
+        {
+            claims = await Queries.ListAsync(statusFilter, new PageRequest(PageNumber ?? 1), Ct);
+            limits = await LimitsUseCase.ListAsync(Ct);
+        });
+    }
+
+    private async Task SaveLimitAsync(ExpenseCategory category)
+    {
+        if (await SubmitAsync(() => LimitsUseCase.SaveAsync(new(category, Limit.Amount), Ct)))
+        {
+            RedirectWithFlash("/expenses", Limit.Amount is > 0m ? $"{Fmt.Label(category)} limit saved." : $"{Fmt.Label(category)} limit removed.");
+        }
+    }
+
+    private sealed class LimitInput
+    {
+        public decimal? Amount { get; set; }
+    }
+}

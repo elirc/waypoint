@@ -1,0 +1,119 @@
+@page "/time-off/policies"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.TimeOffManage)]
+@inherits AppPage
+@using Waypoint.Application.TimeOff
+@using Waypoint.Domain.TimeOff
+@inject ManageLeavePolicies UseCase
+
+<PageHeader Title="Leave policies" Subtitle="Entitlements per country. The statutory minimum is a floor: a policy can be more generous, never less." BackHref="/time-off" BackText="Time off" />
+
+<ErrorList Error="@Error" Errors="FieldErrors" />
+
+@if (data is not null)
+{
+    <Card Title="Leave years">
+        <p>
+            Entitlements are granted upfront for each calendar year, prorated for people who start part-way through.
+            Opening a year writes one ledger entry per employee and leave type, plus unused days carried over up to the cap.
+            It is safe to run again: people who already have their grant are skipped.
+        </p>
+        <ul class="plain-list">
+            <li>
+                <span><strong>@data.CurrentYear</strong> <span class="muted">· @(data.EmployeesWithoutCurrentYear == 0 ? "every active employee has a balance" : $"{data.EmployeesWithoutCurrentYear} employee(s) without a balance")</span></span>
+                <ActionForm Name="@($"open-{data.CurrentYear}")" Label="@($"Open {data.CurrentYear}")" OnSubmit="() => OpenYearAsync(data.CurrentYear)" />
+            </li>
+            <li>
+                <span><strong>@(data.CurrentYear + 1)</strong> <span class="muted">· @(data.EmployeesWithoutNextYear == 0 ? "opened for every active employee" : $"{data.EmployeesWithoutNextYear} employee(s) not opened yet")</span></span>
+                <ActionForm Name="@($"open-{data.CurrentYear + 1}")" Label="@($"Open {data.CurrentYear + 1}")" OnSubmit="() => OpenYearAsync(data.CurrentYear + 1)" />
+            </li>
+        </ul>
+    </Card>
+
+    <Card Title="Entitlements by country" Flush="true">
+        @if (data.Rows.Count == 0)
+        {
+            <EmptyState Title="No employees yet" Message="Policies appear for each country as soon as you employ someone there." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Country</th><th>Leave type</th><th class="num">Statutory minimum</th><th>Source</th><th>Days per year · carry-over cap</th></tr></thead>
+                    <tbody>
+                        @foreach (var row in data.Rows)
+                        {
+                            var key = $"{row.CountryCode}-{row.Type}";
+                            <tr>
+                                <td>@row.CountryName</td>
+                                <td>@Fmt.Label(row.Type)</td>
+                                <td class="num">@(row.StatutoryFloor > 0 ? ManageUi.Days(row.StatutoryFloor) : "—")</td>
+                                <td>
+                                    <Badge Text="@(row.IsDefault ? "Country default" : "Your policy")" Tone="@(row.IsDefault ? "neutral" : "info")" />
+                                    @if (!row.IsDefault)
+                                    {
+                                        <ActionForm Name="@($"reset-{key}")" Label="Reset" OnSubmit="() => ResetAsync(row.CountryCode, row.Type)" />
+                                    }
+                                </td>
+                                <td>
+                                    <form method="post" @formname="@($"policy-{key}")" @onsubmit="() => SaveAsync(row.CountryCode, row.Type)" class="inline">
+                                        <AntiforgeryToken />
+                                        <label class="sr-only" for="@($"days-{key}")">@row.CountryName @Fmt.Label(row.Type) days per year</label>
+                                        <input id="@($"days-{key}")" class="input-narrow" name="Policy.AnnualDays" type="number" step="0.5" min="0" max="366" value="@ManageUi.Amount(row.AnnualDays)" required />
+                                        <label class="sr-only" for="@($"cap-{key}")">@row.CountryName @Fmt.Label(row.Type) carry-over cap</label>
+                                        <input id="@($"cap-{key}")" class="input-narrow" name="Policy.CarryOverCapDays" type="number" step="0.5" min="0" max="366" value="@ManageUi.Amount(row.CarryOverCapDays)" required />
+                                        <button type="submit" class="btn btn-sm">Save</button>
+                                    </form>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <p class="muted">Changing a policy affects future grants. To correct a balance that was already granted, add an adjustment from the Balances tab.</p>
+}
+
+@code {
+    private LeavePoliciesDto? data;
+
+    // No FormName: bound for whichever "policy-…" form was posted.
+    [SupplyParameterFromForm] private PolicyInput Policy { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Policy ??= new();
+        await LoadAsync(async () => data = await UseCase.ListAsync(Ct));
+    }
+
+    private async Task SaveAsync(string countryCode, LeaveType type)
+    {
+        if (await SubmitAsync(() => UseCase.SaveAsync(new(countryCode, type, Policy.AnnualDays, Policy.CarryOverCapDays), Ct)))
+        {
+            RedirectWithFlash("/time-off/policies", $"Saved the {Fmt.Label(type).ToLowerInvariant()} leave policy for {Fmt.Country(countryCode)}.");
+        }
+    }
+
+    private async Task ResetAsync(string countryCode, LeaveType type)
+    {
+        if (await SubmitAsync(() => UseCase.ResetAsync(countryCode, type, Ct)))
+        {
+            RedirectWithFlash("/time-off/policies", "Policy reset to the country default.");
+        }
+    }
+
+    private async Task OpenYearAsync(int year)
+    {
+        var written = 0;
+        if (await SubmitAsync(async () => written = await UseCase.OpenYearAsync(year, Ct)))
+        {
+            RedirectWithFlash("/time-off/policies", written == 0 ? $"{year} was already open for everyone." : $"Opened {year}: {written} ledger entries written.");
+        }
+    }
+
+    private sealed class PolicyInput
+    {
+        public decimal? AnnualDays { get; set; }
+        public decimal? CarryOverCapDays { get; set; }
+    }
+}

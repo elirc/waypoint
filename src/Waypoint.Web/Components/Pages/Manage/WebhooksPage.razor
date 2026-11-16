@@ -1,0 +1,282 @@
+@page "/settings/webhooks"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.IntegrationsManage)]
+@inherits AppPage
+@using Waypoint.Application.Integrations
+@using Waypoint.Domain.Integrations
+@inject ManageWebhooks UseCase
+
+<PageHeader Title="Webhooks" Subtitle="Waypoint POSTs a signed JSON message to your endpoint when something happens: a worker is activated, leave is approved, a claim is reimbursed." />
+
+<FormErrors Error="@Error" />
+@if (issuedSecret is not null)
+{
+    <Alert Kind="success">
+        Copy this signing secret now — it is shown only once and cannot be recovered (you can rotate it later):
+        <code class="copyable">@issuedSecret</code>
+    </Alert>
+}
+
+<Card Title="Subscriptions" Flush="true">
+    @if (subscriptions.Count == 0)
+    {
+        <EmptyState Title="No webhook subscriptions yet" Message="Add an endpoint below to start receiving events." />
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="table">
+                <thead><tr><th>Endpoint</th><th>Events</th><th>Secret</th><th>Status</th><th>Last success</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                <tbody>
+                    @foreach (var subscription in subscriptions)
+                    {
+                        <tr>
+                            <td class="wrap">
+                                <code>@subscription.Url</code>
+                                @if (subscription.Description is not null) { <br /><span class="muted">@subscription.Description</span> }
+                            </td>
+                            <td class="wrap">@string.Join(", ", subscription.EventTypes)</td>
+                            <td><code>whsec_…@subscription.SecretHint</code></td>
+                            <td>
+                                <Badge Text="@Fmt.Label(subscription.Status)" Tone="@ManageUi.Tone(subscription.Status)" />
+                                @if (subscription.ConsecutiveFailures > 0 && subscription.Status == WebhookSubscriptionStatus.Active)
+                                {
+                                    <br /><span class="muted">@subscription.ConsecutiveFailures failed attempt(s) in a row</span>
+                                }
+                            </td>
+                            <td>@Fmt.DateTime(subscription.LastSuccessAt)</td>
+                            <td class="actions">
+                                <a class="btn btn-sm" href="@($"/settings/webhooks?edit={subscription.Id}")">Edit</a>
+                                <a class="btn btn-sm" href="@($"/settings/webhooks?subscription={subscription.Id}#deliveries")">Log</a>
+                                @if (subscription.Status == WebhookSubscriptionStatus.Active)
+                                {
+                                    <ActionForm Name="@($"test-{subscription.Id}")" Label="Send test" OnSubmit="() => TestAsync(subscription.Id)" />
+                                    <ActionForm Name="@($"pause-{subscription.Id}")" Label="Pause" OnSubmit="() => PauseAsync(subscription.Id)" />
+                                }
+                                else
+                                {
+                                    <ActionForm Name="@($"resume-{subscription.Id}")" Label="Re-enable" Class="btn-primary" OnSubmit="() => ResumeAsync(subscription.Id)" />
+                                }
+                                <ActionForm Name="@($"rotate-{subscription.Id}")" Label="Rotate secret" OnSubmit="() => RotateAsync(subscription.Id)" />
+                                <ActionForm Name="@($"delete-{subscription.Id}")" Label="Delete" Class="btn-danger" OnSubmit="() => DeleteAsync(subscription.Id)" />
+                            </td>
+                        </tr>
+                        @if (subscription.DisabledReason is not null)
+                        {
+                            <tr><td colspan="6" class="wrap"><Alert Kind="warning">@subscription.DisabledReason Fix the endpoint, then re-enable the subscription.</Alert></td></tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</Card>
+
+<Card Title="@(editing is null ? "Add an endpoint" : "Edit endpoint")">
+    <form method="post" @formname="save-webhook" @onsubmit="SaveAsync" class="form form-wide">
+        <AntiforgeryToken />
+        <div class="grid-2">
+            <Field Label="Endpoint URL" For="url" Errors="FieldErrors" Key="url" Hint="Must be https and publicly reachable. Private, loopback and link-local addresses are refused, and redirects are not followed.">
+                <input id="url" name="Input.Url" type="url" value="@Input.Url" maxlength="500" placeholder="https://example.com/hooks/waypoint" required />
+            </Field>
+            <Field Label="Description" For="description" Errors="FieldErrors" Key="description" Optional="true">
+                <input id="description" name="Input.Description" value="@Input.Description" maxlength="200" />
+            </Field>
+        </div>
+        <Field Label="Events" For="eventTypes" Errors="FieldErrors" Key="eventTypes" Hint="One per line or comma-separated. Use * for everything, or a prefix such as worker.* — for example: worker.activated, leave_request.approved, expense_claim.reimbursed.">
+            <textarea id="eventTypes" name="Input.EventTypes" rows="3" maxlength="2500">@Input.EventTypes</textarea>
+        </Field>
+        <div class="toolbar">
+            <button type="submit" class="btn btn-primary">@(editing is null ? "Add endpoint" : "Save changes")</button>
+            @if (editing is not null)
+            {
+                <a class="btn" href="/settings/webhooks">Cancel</a>
+            }
+        </div>
+    </form>
+    <details class="section-gap">
+        <summary>Event types and verifying the signature</summary>
+        <p>Known event types: @string.Join(", ", WebhookEvents.Suggested). Other modules add their own; <code>*</code> receives them all.</p>
+        <p>
+            Every request carries <code>@WebhookSignature.HeaderName: t=&lt;unix time&gt;,v1=&lt;signature&gt;</code>.
+            Compute HMAC-SHA256 over <code>&lt;t&gt;.&lt;raw request body&gt;</code> with your signing secret, compare it to <code>v1</code> in constant time,
+            and reject requests whose <code>t</code> is more than five minutes old. Deliveries can arrive more than once:
+            de-duplicate on the <code>Waypoint-Event-Id</code> header. Answer with any 2xx status within 10 seconds.
+            Failed deliveries are retried @(WebhookDelivery.MaxAttempts - 1) times over about nine hours; after @WebhookSubscription.AutoDisableAfterFailures consecutive failures the subscription is switched off.
+        </p>
+    </details>
+</Card>
+
+<div id="deliveries"></div>
+<Card Title="Delivery log" Flush="true">
+    <Actions>
+        @if (SubscriptionFilter is not null || statusFilter is not null)
+        {
+            <a class="btn btn-sm" href="/settings/webhooks#deliveries">Show all</a>
+        }
+        <a class="btn btn-sm @(statusFilter == WebhookDeliveryStatus.Failed ? "btn-primary" : null)" href="@FilterUrl(WebhookDeliveryStatus.Failed)">Failed only</a>
+    </Actions>
+    <ChildContent>
+        @if (deliveries is null || deliveries.Items.Count == 0)
+        {
+            <EmptyState Title="No deliveries to show" Message="Each attempt to reach an endpoint is logged here with its result." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Queued</th><th>Event</th><th>Endpoint</th><th>Status</th><th class="num">Attempts</th><th>Last result</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var delivery in deliveries.Items)
+                        {
+                            <tr>
+                                <td class="nowrap">@Fmt.DateTime(delivery.CreatedAt)</td>
+                                <td><code>@delivery.EventType</code>@if (delivery.IsRedelivery) { <br /><span class="muted">redelivery</span> }</td>
+                                <td class="wrap">@HostOf(delivery.Url)</td>
+                                <td><Badge Text="@Fmt.Label(delivery.Status)" Tone="@ManageUi.Tone(delivery.Status)" /></td>
+                                <td class="num">@delivery.Attempts</td>
+                                <td class="wrap">
+                                    @if (delivery.LastStatusCode is { } statusCode) { <span>HTTP @statusCode</span> }
+                                    @if (delivery.DurationMs is { } ms) { <span class="muted"> · @ms ms</span> }
+                                    @if (delivery.LastError is not null) { <br /><span class="muted">@delivery.LastError</span> }
+                                    @if (delivery.NextAttemptAt is { } next) { <br /><span class="muted">Next attempt @Fmt.DateTime(next)</span> }
+                                </td>
+                                <td class="actions">
+                                    @if (delivery.Status != WebhookDeliveryStatus.Pending)
+                                    {
+                                        <ActionForm Name="@($"redeliver-{delivery.Id}")" Label="Redeliver" OnSubmit="() => RedeliverAsync(delivery.Id)" />
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </ChildContent>
+</Card>
+@if (deliveries is not null)
+{
+    <Pager Page="deliveries.Page" TotalPages="deliveries.TotalPages" TotalCount="deliveries.TotalCount" />
+}
+
+@code {
+    private IReadOnlyList<WebhookSubscriptionDto> subscriptions = [];
+    private PagedResult<WebhookDeliveryDto>? deliveries;
+    private WebhookSubscriptionDto? editing;
+    private WebhookDeliveryStatus? statusFilter;
+    private string? issuedSecret;
+
+    [SupplyParameterFromQuery(Name = "edit")] private Guid? Edit { get; set; }
+    [SupplyParameterFromQuery(Name = "subscription")] private Guid? SubscriptionFilter { get; set; }
+    [SupplyParameterFromQuery(Name = "status")] private string? Status { get; set; }
+    [SupplyParameterFromQuery(Name = "page")] private int? PageNumber { get; set; }
+
+    [SupplyParameterFromForm(FormName = "save-webhook")] private WebhookInput Input { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var isPost = Input is not null;
+        Input ??= new();
+        statusFilter = Enum.TryParse<WebhookDeliveryStatus>(Status, ignoreCase: true, out var parsed) ? parsed : null;
+        if (await LoadAsync(ReloadAsync))
+        {
+            editing = Edit is { } id ? subscriptions.FirstOrDefault(s => s.Id == id) : null;
+            if (editing is not null && !isPost)
+            {
+                Input = new WebhookInput { Url = editing.Url, Description = editing.Description, EventTypes = string.Join("\n", editing.EventTypes) };
+            }
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        subscriptions = await UseCase.ListAsync(Ct);
+        deliveries = await UseCase.DeliveriesAsync(SubscriptionFilter, statusFilter, new PageRequest(PageNumber ?? 1, 20), Ct);
+    }
+
+    private string FilterUrl(WebhookDeliveryStatus status) =>
+        SubscriptionFilter is { } id ? $"/settings/webhooks?subscription={id}&status={status}#deliveries" : $"/settings/webhooks?status={status}#deliveries";
+
+    private static string HostOf(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host : url;
+
+    private SaveWebhookCommand Command() => new(Input.Url, Input.Description, (Input.EventTypes ?? "").Split([',', '\n', '\r', ' ', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
+    private async Task SaveAsync()
+    {
+        if (editing is not null)
+        {
+            if (await SubmitAsync(() => UseCase.UpdateAsync(editing.Id, Command(), Ct)))
+            {
+                RedirectWithFlash("/settings/webhooks", "Endpoint updated.");
+            }
+
+            return;
+        }
+
+        WebhookSecretIssued? issued = null;
+        if (await SubmitAsync(async () => issued = await UseCase.CreateAsync(Command(), Ct)))
+        {
+            // No redirect on purpose: the secret must be shown in this response and never stored anywhere readable.
+            issuedSecret = issued!.Secret;
+            Input = new();
+            await ReloadAsync();
+        }
+    }
+
+    private async Task RotateAsync(Guid id)
+    {
+        WebhookSecretIssued? issued = null;
+        if (await SubmitAsync(async () => issued = await UseCase.RotateSecretAsync(id, Ct)))
+        {
+            issuedSecret = issued!.Secret;
+            await ReloadAsync();
+        }
+    }
+
+    private async Task TestAsync(Guid id)
+    {
+        if (await SubmitAsync(() => UseCase.SendTestAsync(id, Ct)))
+        {
+            RedirectWithFlash($"/settings/webhooks?subscription={id}#deliveries", "Test event queued. Its result appears in the delivery log within a few seconds.");
+        }
+    }
+
+    private async Task PauseAsync(Guid id)
+    {
+        if (await SubmitAsync(() => UseCase.PauseAsync(id, Ct)))
+        {
+            RedirectWithFlash("/settings/webhooks", "Subscription paused. Events that happen while it is paused are not queued.");
+        }
+    }
+
+    private async Task ResumeAsync(Guid id)
+    {
+        if (await SubmitAsync(() => UseCase.ResumeAsync(id, Ct)))
+        {
+            RedirectWithFlash("/settings/webhooks", "Subscription re-enabled.");
+        }
+    }
+
+    private async Task DeleteAsync(Guid id)
+    {
+        if (await SubmitAsync(() => UseCase.DeleteAsync(id, Ct)))
+        {
+            RedirectWithFlash("/settings/webhooks", "Subscription and its delivery log deleted.");
+        }
+    }
+
+    private async Task RedeliverAsync(Guid deliveryId)
+    {
+        if (await SubmitAsync(() => UseCase.RedeliverAsync(deliveryId, Ct)))
+        {
+            RedirectWithFlash("/settings/webhooks#deliveries", "Queued for redelivery.");
+        }
+    }
+
+    private sealed class WebhookInput
+    {
+        public string? Url { get; set; }
+        public string? Description { get; set; }
+        public string? EventTypes { get; set; }
+    }
+}

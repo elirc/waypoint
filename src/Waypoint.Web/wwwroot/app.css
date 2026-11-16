@@ -225,3 +225,27 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--primary); o
 .error-list { margin: -.5rem 0 1rem; padding-left: 1.2rem; }
 .hint code { overflow-wrap: anywhere; } /* a 64-character SHA-256 must wrap on a phone */
 @media print { .no-print { display: none !important; } }
+/* ── Manage module (time off, expenses, benefits, webhooks, reports) ─────────
+   Only what the shared kit does not already provide. Tokens only: every rule works in dark mode. */
+/* Long free text (notes, reasons, URLs) inside tables: let it wrap instead of stretching the table. */
+.table td.wrap { min-width: 12rem; max-width: 28rem; overflow-wrap: anywhere; }
+.table td.wrap > .muted { display: block; }
+.table td.nowrap, .nowrap { white-space: nowrap; }
+.table .actions .btn, .table .actions form { margin: .1rem 0 .1rem .25rem; }
+.input-narrow { width: 5.5rem !important; }
+.error-list { margin: 0; padding-left: 1.1rem; }
+.section-gap { margin-top: 1.25rem; }
+.rule { border: 0; border-top: 1px solid var(--border); margin: 1.25rem 0; }
+.card-note { padding: .6rem 1.1rem; margin: 0; }
+.form h3 { margin: 0; font-size: 1rem; }
+details > summary { cursor: pointer; color: var(--primary); font-weight: 600; }
+/* Report bar: a native <meter>, so it has a text value for assistive technology. */
+.bar { width: 100%; min-width: 6rem; height: .9rem; }
+/* Team calendar: one narrow column per day. The letter in each cell carries the meaning; colour only reinforces it. */
+.calendar th, .calendar td { padding: .35rem .2rem; text-align: center; font-size: .8rem; min-width: 1.75rem; border-right: 1px solid var(--border); }
+.calendar th[scope="row"], .calendar thead th:first-child { text-align: left; padding: .35rem 1.1rem; white-space: nowrap; position: sticky; left: 0; background: var(--surface); z-index: 1; text-transform: none; letter-spacing: 0; font-size: .9rem; color: var(--text); font-weight: 600; }
+.calendar abbr { text-decoration: none; }
+.calendar .cal-today { color: var(--primary); border-bottom: 2px solid var(--primary); }
+.cal-cell.cal-leave { background: var(--primary-soft); color: var(--primary); font-weight: 700; }
+.cal-cell.cal-pending { background: var(--warning-soft); color: var(--warning); font-weight: 700; }
+.cal-cell.cal-off { background: var(--surface-2); }

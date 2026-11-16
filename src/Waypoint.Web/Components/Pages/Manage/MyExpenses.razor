@@ -1,0 +1,198 @@
+@page "/me/expenses"
+@attribute [Authorize(Policy = Policies.WorkerPortal)]
+@inherits AppPage
+@using Waypoint.Application.Expenses
+@using Waypoint.Domain.Expenses
+@inject ExpenseQueries Queries
+@inject SubmitExpenseClaim SubmitUseCase
+@inject WithdrawExpenseClaim WithdrawUseCase
+
+<PageHeader Title="Expenses" Subtitle="Claim back money you spent for work. Approved claims are added to your next pay." />
+
+<FormErrors Error="@Error" />
+
+@if (data is not null)
+{
+    @if (!data.Eligible)
+    {
+        <Alert Kind="info">@data.IneligibleReason</Alert>
+    }
+    else
+    {
+        <Card Title="@(editing is null ? "New claim" : "Correct and resubmit")">
+            @if (editing is not null)
+            {
+                <Alert Kind="warning">This claim was not approved: <strong>@editing.RejectionReason</strong> Fix it below and send it again. <a href="/me/expenses">Cancel editing</a></Alert>
+            }
+            <form method="post" enctype="multipart/form-data" @formname="claim" @onsubmit="SubmitClaimAsync" class="form form-wide">
+                <AntiforgeryToken />
+                <div class="grid-3">
+                    <Field Label="Category" For="category" Errors="FieldErrors" Key="category">
+                        <select id="category" name="Input.Category">
+                            @foreach (var category in Enum.GetValues<ExpenseCategory>())
+                            {
+                                <option value="@category" selected="@(category == Input.Category)">@Fmt.Label(category)</option>
+                            }
+                        </select>
+                    </Field>
+                    <Field Label="Date on the receipt" For="expenseDate" Errors="FieldErrors" Key="expenseDate" Hint="@($"Within the last {ExpenseClaim.MaxAgeDays} days.")">
+                        <input id="expenseDate" name="Input.ExpenseDate" type="date" value="@Fmt.IsoDate(Input.ExpenseDate)" required />
+                    </Field>
+                    <Field Label="Receipt" For="receipt" Errors="FieldErrors" Key="receipt" Optional="true" Hint="@(editing?.ReceiptFileId is not null ? "Leave empty to keep the receipt already attached." : "PDF, PNG or JPEG, up to 10 MB. Claims without one are flagged.")">
+                        <input id="receipt" name="receipt" type="file" accept="application/pdf,image/png,image/jpeg" />
+                    </Field>
+                </div>
+                <div class="grid-3">
+                    <Field Label="Amount" For="amount" Errors="FieldErrors" Key="amount">
+                        <input id="amount" name="Input.Amount" type="number" step="any" min="0" value="@ManageUi.Amount(Input.Amount)" required />
+                    </Field>
+                    <Field Label="Currency" For="currency" Errors="FieldErrors" Key="currency" Hint="@($"The currency you paid in. You are repaid in {data.PayCurrency}.")">
+                        <select id="currency" name="Input.Currency">
+                            <CurrencyOptions Selected="@(Input.Currency ?? data.PayCurrency)" />
+                        </select>
+                    </Field>
+                    <Field Label="What was it for?" For="description" Errors="FieldErrors" Key="description">
+                        <input id="description" name="Input.Description" value="@Input.Description" maxlength="300" required />
+                    </Field>
+                </div>
+                <Field Label="Justification" For="justification" Errors="FieldErrors" Key="justification" Optional="true" Hint="Required when the amount is above the limit for its category.">
+                    <textarea id="justification" name="Input.Justification" rows="2" maxlength="500">@Input.Justification</textarea>
+                </Field>
+                <button type="submit" class="btn btn-primary">@(editing is null ? "Submit claim" : "Send again")</button>
+            </form>
+        </Card>
+    }
+
+    <Card Title="Your claims" Flush="true">
+        @if (data.Claims.Items.Count == 0)
+        {
+            <EmptyState Title="No claims yet" Message="Claims you submit appear here with their status." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Date</th><th>Category</th><th>Description</th><th class="num">Amount</th><th>Status</th><th class="num">Repaid as</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var claim in data.Claims.Items)
+                        {
+                            <tr>
+                                <td class="nowrap">@Fmt.Date(claim.ExpenseDate)</td>
+                                <td>@Fmt.Label(claim.Category)</td>
+                                <td class="wrap">
+                                    @claim.Description
+                                    @if (claim.ReceiptFileId is { } fileId)
+                                    {
+                                        <a href="@($"/files/{fileId}")" data-enhance-nav="false">Receipt</a>
+                                    }
+                                    @if (claim.Status == ExpenseClaimStatus.Rejected && claim.RejectionReason is not null)
+                                    {
+                                        <span class="muted">Not approved: @claim.RejectionReason</span>
+                                    }
+                                </td>
+                                <td class="num">@Fmt.Money(claim.Amount)</td>
+                                <td><Badge Text="@ManageUi.Label(claim.Status)" Tone="@ManageUi.Tone(claim.Status)" /></td>
+                                <td class="num">@(claim.Status is ExpenseClaimStatus.Approved or ExpenseClaimStatus.Reimbursed ? Fmt.Money(claim.Reimbursement) : "—")</td>
+                                <td class="actions">
+                                    @if (claim.Status == ExpenseClaimStatus.Rejected)
+                                    {
+                                        <a class="btn btn-sm" href="@($"/me/expenses?edit={claim.Id}")">Correct</a>
+                                    }
+                                    @if (claim.Status is ExpenseClaimStatus.Submitted or ExpenseClaimStatus.Rejected)
+                                    {
+                                        <ActionForm Name="@($"withdraw-{claim.Id}")" Label="Withdraw" Class="btn-danger" OnSubmit="() => WithdrawAsync(claim.Id)" />
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="data.Claims.Page" TotalPages="data.Claims.TotalPages" TotalCount="data.Claims.TotalCount" />
+
+    @if (data.Eligible && data.Limits.Any(l => l.Amount is not null))
+    {
+        <Card Title="Limits per claim">
+            <ul class="plain-list">
+                @foreach (var limit in data.Limits.Where(l => l.Amount is not null))
+                {
+                    <li><span>@Fmt.Label(limit.Category)</span><span class="num">@Fmt.Money(new Money(limit.Amount!.Value, limit.Currency))</span></li>
+                }
+            </ul>
+            <p class="hint">A claim above its limit needs a justification and is flagged for the approver. Limits in another currency are compared at an indicative rate.</p>
+        </Card>
+    }
+}
+
+@code {
+    private MyExpensesDto? data;
+    private ExpenseClaimDto? editing;
+
+    [SupplyParameterFromQuery(Name = "page")] private int? PageNumber { get; set; }
+    [SupplyParameterFromQuery(Name = "edit")] private Guid? Edit { get; set; }
+
+    [SupplyParameterFromForm(FormName = "claim")] private ClaimInput Input { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var isPost = Input is not null;
+        Input ??= new();
+        await LoadAsync(async () =>
+        {
+            data = await Queries.MineAsync(new PageRequest(PageNumber ?? 1, 10), Ct);
+            if (Edit is { } claimId)
+            {
+                // GetAsync answers 404 for a claim that is not the caller's, so ?edit= cannot be used to peek at others.
+                var detail = await Queries.GetAsync(claimId, Ct);
+                if (detail.IsOwner && detail.Claim.Status == ExpenseClaimStatus.Rejected)
+                {
+                    editing = detail.Claim;
+                    if (!isPost)
+                    {
+                        Input = new ClaimInput
+                        {
+                            Category = editing.Category, ExpenseDate = editing.ExpenseDate, Amount = editing.Amount.Amount, Currency = editing.Amount.Currency,
+                            Description = editing.Description, Justification = editing.Justification,
+                        };
+                    }
+                }
+            }
+        });
+    }
+
+    private async Task SubmitClaimAsync()
+    {
+        // The file is read from the posted form directly; static server rendering has no InputFile round-trip.
+        var file = HttpContext?.Request.HasFormContentType == true ? HttpContext.Request.Form.Files.GetFile("receipt") : null;
+        await using var stream = file is { Length: > 0 } ? file.OpenReadStream() : null;
+        var receipt = stream is null ? null : new ReceiptUpload(stream, file!.FileName, file.ContentType);
+        var command = new SubmitExpenseClaimCommand(Input.Category, Input.ExpenseDate, Input.Amount, Input.Currency, Input.Description, Input.Justification);
+        var ok = editing is null
+            ? await SubmitAsync(() => SubmitUseCase.Handle(command, receipt, Ct))
+            : await SubmitAsync(() => SubmitUseCase.ResubmitAsync(editing.Id, command, receipt, Ct));
+        if (ok)
+        {
+            RedirectWithFlash("/me/expenses", editing is null ? "Claim submitted for review." : "Claim sent again for review.");
+        }
+    }
+
+    private async Task WithdrawAsync(Guid claimId)
+    {
+        if (await SubmitAsync(() => WithdrawUseCase.Handle(claimId, Ct)))
+        {
+            RedirectWithFlash("/me/expenses", "Claim withdrawn.");
+        }
+    }
+
+    private sealed class ClaimInput
+    {
+        public ExpenseCategory Category { get; set; } = ExpenseCategory.Travel;
+        public DateOnly? ExpenseDate { get; set; }
+        public decimal? Amount { get; set; }
+        public string? Currency { get; set; }
+        public string? Description { get; set; }
+        public string? Justification { get; set; }
+    }
+}

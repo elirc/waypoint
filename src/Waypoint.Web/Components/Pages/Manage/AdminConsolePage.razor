@@ -1,0 +1,92 @@
+@page "/admin"
+@attribute [Authorize(Policy = Policies.PlatformAdmin)]
+@inherits AppPage
+@using Waypoint.Application.Admin
+@inject OperationsConsole UseCase
+
+<PageHeader Title="Operations console" Subtitle="Platform health across every organization. Counts only — no customer records are shown here, and every visit is audited." />
+
+<FormErrors Error="@Error" />
+
+@if (data is not null)
+{
+    <div class="stats">
+        <Stat Label="Organizations" Value="@data.Organizations.TotalCount.ToString()" />
+        <Stat Label="Outbox waiting" Value="@data.Outbox.Pending.ToString()" Hint="@(data.Outbox.OldestPendingAt is { } oldest ? $"oldest from {Fmt.DateTime(oldest)}" : "queue is empty")" />
+        <Stat Label="Retrying" Value="@data.Outbox.Retrying.ToString()" Hint="failed at least once, will be tried again" />
+        <Stat Label="Dead letters" Value="@data.Outbox.DeadLetters.ToString()" Hint="@(data.Outbox.DeadLetters == 0 ? "nothing needs attention" : "gave up — needs a person")" />
+        <Stat Label="Delivered, last 24 h" Value="@data.Outbox.ProcessedLast24Hours.ToString()" />
+    </div>
+
+    <Card Title="Dead letters" Flush="true">
+        @if (data.DeadLetters.Items.Count == 0)
+        {
+            <EmptyState Title="No dead letters" Message="Events that fail every retry land here so they are never silently lost." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Occurred</th><th>Organization</th><th>Event</th><th class="num">Attempts</th><th>Last error</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var message in data.DeadLetters.Items)
+                        {
+                            <tr>
+                                <td class="nowrap">@Fmt.DateTime(message.OccurredAt)</td>
+                                <td>@message.OrganizationName</td>
+                                <td><code>@message.EventType</code></td>
+                                <td class="num">@message.Attempts</td>
+                                <td class="wrap">@(message.LastError ?? "—")</td>
+                                <td class="actions"><ActionForm Name="@($"retry-{message.Id}")" Label="Retry" Class="btn-primary" OnSubmit="() => RetryAsync(message.Id)" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            @if (data.DeadLetters.TotalCount > data.DeadLetters.Items.Count)
+            {
+                <p class="muted card-note">Showing the oldest @data.DeadLetters.Items.Count of @data.DeadLetters.TotalCount.</p>
+            }
+        }
+    </Card>
+
+    <Card Title="Organizations" Flush="true">
+        <div class="table-wrap">
+            <table class="table">
+                <thead><tr><th>Organization</th><th>Country</th><th>Billing currency</th><th>Created</th><th class="num">Members</th><th class="num">Active workers</th><th class="num">All workers</th></tr></thead>
+                <tbody>
+                    @foreach (var organization in data.Organizations.Items)
+                    {
+                        <tr>
+                            <td>@organization.Name</td>
+                            <td>@organization.CountryCode</td>
+                            <td>@organization.BillingCurrency</td>
+                            <td>@Fmt.Date(organization.CreatedAt)</td>
+                            <td class="num">@organization.Members</td>
+                            <td class="num">@organization.ActiveWorkers</td>
+                            <td class="num">@organization.TotalWorkers</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </Card>
+    <Pager Page="data.Organizations.Page" TotalPages="data.Organizations.TotalPages" TotalCount="data.Organizations.TotalCount" />
+}
+
+@code {
+    private OperationsConsoleDto? data;
+
+    [SupplyParameterFromQuery(Name = "page")] private int? PageNumber { get; set; }
+
+    protected override Task OnInitializedAsync() =>
+        LoadAsync(async () => data = await UseCase.OverviewAsync(new PageRequest(PageNumber ?? 1), new PageRequest(1, 25), Ct));
+
+    private async Task RetryAsync(Guid messageId)
+    {
+        if (await SubmitAsync(() => UseCase.RetryDeadLetterAsync(messageId, Ct)))
+        {
+            RedirectWithFlash("/admin", "Message re-queued. The dispatcher will attempt it again within a few seconds.");
+        }
+    }
+}

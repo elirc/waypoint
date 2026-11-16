@@ -1,0 +1,127 @@
+@page "/me/benefits"
+@attribute [Authorize(Policy = Policies.WorkerPortal)]
+@inherits AppPage
+@using Waypoint.Application.Benefits
+@using Waypoint.Domain.Benefits
+@inject BenefitQueries Queries
+@inject BenefitEnrollments UseCase
+
+<PageHeader Title="Benefits" Subtitle="Plans available where you work, and what you are enrolled in." />
+
+<FormErrors Error="@Error" />
+
+@if (data is not null)
+{
+    @if (data.Plans.Any(p => p.Enrollment is { Status: EnrollmentStatus.Enrolled }))
+    {
+        <div class="stats">
+            <Stat Label="Enrolled plans" Value="@data.Plans.Count(p => p.Enrollment is { Status: EnrollmentStatus.Enrolled }).ToString()" />
+            <Stat Label="Your monthly contribution" Value="@Fmt.Money(data.MonthlyDeductions)" Hint="deducted from your pay" />
+        </div>
+    }
+
+    @if (data.Plans.Count == 0)
+    {
+        <Card>
+            <EmptyState Title="No plans available yet" Message="When your organization offers benefits where you work, they appear here." />
+        </Card>
+    }
+    else
+    {
+        <div class="grid-2">
+            @foreach (var item in data.Plans)
+            {
+                var plan = item.Plan;
+                var enrolled = item.Enrollment is { Status: EnrollmentStatus.Enrolled };
+                var declined = item.Enrollment is { Status: EnrollmentStatus.Waived };
+                <Card Title="@plan.Name">
+                    <Actions>
+                        <Badge Text="@(enrolled ? "Enrolled" : declined ? "Declined" : item.Blocker is null ? "Open for enrollment" : "Closed")"
+                               Tone="@(enrolled ? "success" : declined || item.Blocker is not null ? "neutral" : "info")" />
+                    </Actions>
+                    <ChildContent>
+                        <p>@(plan.Description ?? "No description provided.")</p>
+                        <dl class="dl">
+                            <dt>Type</dt><dd>@Fmt.Label(plan.Kind)@(plan.Provider is null ? "" : $" · {plan.Provider}")</dd>
+                            <dt>You pay</dt>
+                            <dd>@(plan.EmployeeMonthlyContribution.IsZero ? "Nothing — fully paid by your employer" : $"{Fmt.Money(enrolled ? item.Enrollment!.EmployeeMonthlyContribution : plan.EmployeeMonthlyContribution)} a month, deducted from your pay")</dd>
+                            <dt>Employer pays</dt><dd>@Fmt.Money(plan.EmployerMonthlyCost) a month</dd>
+                            <dt>Enrollment</dt><dd>@ManageUi.Window(plan.EnrollmentOpensOn, plan.EnrollmentClosesOn)</dd>
+                            @if (enrolled)
+                            {
+                                <dt>Cover starts</dt><dd>@Fmt.Date(item.Enrollment!.EffectiveFrom)</dd>
+                            }
+                        </dl>
+                        <div class="toolbar section-gap">
+                            @if (enrolled)
+                            {
+                                <ActionForm Name="@($"opt-out-{item.Enrollment!.Id}")" Label="Opt out" Class="btn-danger" OnSubmit="() => OptOutAsync(item.Enrollment!.Id)" />
+                                <span class="muted">Cover and contributions stop at the end of this month.</span>
+                            }
+                            else if (item.Blocker is not null)
+                            {
+                                <span class="muted">@item.Blocker</span>
+                            }
+                            else
+                            {
+                                <ActionForm Name="@($"enroll-{plan.Id}")" Label="Enroll" Class="btn-primary" OnSubmit="() => EnrollAsync(plan.Id)" />
+                                @if (!declined)
+                                {
+                                    <ActionForm Name="@($"waive-{plan.Id}")" Label="No thanks" OnSubmit="() => WaiveAsync(plan.Id)" />
+                                }
+                                <span class="muted">Cover starts on the first of next month.</span>
+                            }
+                        </div>
+                    </ChildContent>
+                </Card>
+            }
+        </div>
+    }
+
+    @if (data.History.Count > 0)
+    {
+        <Card Title="Past cover" Flush="true">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Plan</th><th>From</th><th>To</th><th class="num">Your contribution</th></tr></thead>
+                    <tbody>
+                        @foreach (var past in data.History)
+                        {
+                            <tr><td>@past.PlanName</td><td>@Fmt.Date(past.EffectiveFrom)</td><td>@Fmt.Date(past.EffectiveTo)</td><td class="num">@Fmt.Money(past.EmployeeMonthlyContribution)</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </Card>
+    }
+}
+
+@code {
+    private MyBenefitsDto? data;
+
+    protected override Task OnInitializedAsync() => LoadAsync(async () => data = await Queries.MineAsync(Ct));
+
+    private async Task EnrollAsync(Guid planId)
+    {
+        if (await SubmitAsync(() => UseCase.EnrollAsync(planId, Ct)))
+        {
+            RedirectWithFlash("/me/benefits", "You are enrolled. Cover starts on the first of next month.");
+        }
+    }
+
+    private async Task WaiveAsync(Guid planId)
+    {
+        if (await SubmitAsync(() => UseCase.WaiveAsync(planId, Ct)))
+        {
+            RedirectWithFlash("/me/benefits", "Noted — you can still enroll while the plan is open.");
+        }
+    }
+
+    private async Task OptOutAsync(Guid enrollmentId)
+    {
+        if (await SubmitAsync(() => UseCase.EndAsync(enrollmentId, Ct)))
+        {
+            RedirectWithFlash("/me/benefits", "You have opted out. Cover ends at the end of this month.");
+        }
+    }
+}

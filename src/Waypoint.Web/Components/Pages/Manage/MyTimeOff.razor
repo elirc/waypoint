@@ -1,0 +1,203 @@
+@page "/me/time-off"
+@attribute [Authorize(Policy = Policies.WorkerPortal)]
+@inherits AppPage
+@using Waypoint.Application.TimeOff
+@using Waypoint.Domain.TimeOff
+@inject TimeOffQueries Queries
+@inject SubmitLeaveRequest SubmitUseCase
+@inject CancelLeaveRequest CancelUseCase
+@inject TimeProvider Clock
+
+<PageHeader Title="Time off" Subtitle="Your balances, requests and upcoming public holidays." />
+
+<FormErrors Error="@Error" />
+
+@if (data is not null)
+{
+    @if (!data.Eligible)
+    {
+        <Alert Kind="info">@data.IneligibleReason</Alert>
+    }
+    else
+    {
+        <div class="stats">
+            @foreach (var balance in data.Balances)
+            {
+                <Stat Label="@($"{Fmt.Label(balance.Type)} leave {balance.Year}")"
+                      Value="@(balance.IsOpen ? ManageUi.Days(balance.Available) : "Not opened")"
+                      Hint="@(balance.IsOpen ? $"{ManageUi.Number(balance.Taken)} taken · {ManageUi.Number(balance.Pending)} pending · {ManageUi.Number(balance.Granted)} granted" : "Ask HR to open this leave year")" />
+            }
+        </div>
+        @if (data.NextYearBalances.Count > 0)
+        {
+            <p class="muted">
+                Next year (@(data.Year + 1)) is open:
+                @string.Join(", ", data.NextYearBalances.Select(b => $"{Fmt.Label(b.Type).ToLowerInvariant()} {ManageUi.Days(b.Available)}")).
+            </p>
+        }
+
+        <div class="grid-2">
+            <Card Title="Request time off">
+                <form method="post" @formname="request-leave" @onsubmit="RequestAsync" class="form form-wide">
+                    <AntiforgeryToken />
+                    <Field Label="Type" For="type" Errors="FieldErrors" Key="type" Hint="Unpaid leave has no balance; the days are deducted from your pay.">
+                        <select id="type" name="Input.Type">
+                            @foreach (var type in Enum.GetValues<LeaveType>())
+                            {
+                                <option value="@type" selected="@(type == Input.Type)">@Fmt.Label(type)</option>
+                            }
+                        </select>
+                    </Field>
+                    <div class="grid-2">
+                        <Field Label="First day" For="startDate" Errors="FieldErrors" Key="startDate">
+                            <input id="startDate" name="Input.StartDate" type="date" value="@Fmt.IsoDate(Input.StartDate)" required />
+                        </Field>
+                        <Field Label="Last day" For="endDate" Errors="FieldErrors" Key="endDate">
+                            <input id="endDate" name="Input.EndDate" type="date" value="@Fmt.IsoDate(Input.EndDate)" required />
+                        </Field>
+                    </div>
+                    <label class="check"><input type="checkbox" name="Input.StartsAtMidday" value="true" checked="@Input.StartsAtMidday" /> The first day is the afternoon only (half day)</label>
+                    <label class="check"><input type="checkbox" name="Input.EndsAtMidday" value="true" checked="@Input.EndsAtMidday" /> The last day is the morning only (half day)</label>
+                    <Field Label="Note for your manager" For="note" Errors="FieldErrors" Key="note" Optional="true">
+                        <textarea id="note" name="Input.Note" rows="2" maxlength="500">@Input.Note</textarea>
+                    </Field>
+                    <p class="hint">Weekends and public holidays in @Fmt.Country(data.CountryCode) are not counted.</p>
+                    <button type="submit" class="btn btn-primary">Send request</button>
+                </form>
+            </Card>
+
+            <Card Title="Upcoming public holidays">
+                @if (data.UpcomingHolidays.Count == 0)
+                {
+                    <EmptyState Title="No holidays on file" Message="@($"We have no public-holiday calendar for {Fmt.Country(data.CountryCode)} yet.")" />
+                }
+                else
+                {
+                    <ul class="plain-list">
+                        @foreach (var holiday in data.UpcomingHolidays)
+                        {
+                            <li><span>@holiday.Name</span><span class="muted">@holiday.Date.ToString("ddd d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture)</span></li>
+                        }
+                    </ul>
+                }
+            </Card>
+        </div>
+    }
+
+    <Card Title="Your requests" Flush="true">
+        @if (data.Requests.Items.Count == 0)
+        {
+            <EmptyState Title="No requests yet" Message="Requests you send appear here with their status." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Dates</th><th>Type</th><th class="num">Days</th><th>Status</th><th>Decision</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var request in data.Requests.Items)
+                        {
+                            <tr>
+                                <td class="nowrap">@ManageUi.Range(request.StartDate, request.EndDate, request.StartsAtMidday, request.EndsAtMidday)</td>
+                                <td>@Fmt.Label(request.Type)</td>
+                                <td class="num">@ManageUi.Number(request.Days)</td>
+                                <td><Badge Text="@Fmt.Label(request.Status)" Tone="@ManageUi.Tone(request.Status)" /></td>
+                                <td class="wrap">
+                                    @if (request.DecidedByName is not null)
+                                    {
+                                        <span>@request.DecidedByName</span>
+                                    }
+                                    @if (request.DecisionNote is not null)
+                                    {
+                                        <span class="muted"> — @request.DecisionNote</span>
+                                    }
+                                </td>
+                                <td class="actions">
+                                    @if (request.Status == LeaveRequestStatus.Pending || (request.Status == LeaveRequestStatus.Approved && request.StartDate > today))
+                                    {
+                                        <ActionForm Name="@($"cancel-{request.Id}")" Label="Cancel" Class="btn-danger" OnSubmit="() => CancelAsync(request.Id)" />
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="data.Requests.Page" TotalPages="data.Requests.TotalPages" TotalCount="data.Requests.TotalCount" />
+
+    @if (data.Eligible)
+    {
+        <Card Title="@($"How your {data.Year} balance was worked out")" Flush="true">
+            @if (data.Ledger.Count == 0)
+            {
+                <EmptyState Title="No balance yet" Message="Your entitlement appears here once HR opens the leave year." />
+            }
+            else
+            {
+                <div class="table-wrap">
+                    <table class="table">
+                        <thead><tr><th>Date</th><th>Type</th><th>Entry</th><th>Detail</th><th class="num">Days</th></tr></thead>
+                        <tbody>
+                            @foreach (var entry in data.Ledger)
+                            {
+                                <tr>
+                                    <td class="nowrap">@Fmt.Date(entry.EntryDate)</td>
+                                    <td>@Fmt.Label(entry.Type)</td>
+                                    <td>@Fmt.Label(entry.Kind)</td>
+                                    <td class="wrap">@entry.Note</td>
+                                    <td class="num">@(entry.Days > 0 ? "+" : "")@ManageUi.Number(entry.Days)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </Card>
+    }
+}
+
+@code {
+    private MyTimeOffDto? data;
+    private DateOnly today;
+
+    [SupplyParameterFromQuery(Name = "page")]
+    private int? PageNumber { get; set; }
+
+    [SupplyParameterFromForm(FormName = "request-leave")]
+    private LeaveInput Input { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Input ??= new();
+        today = DateOnly.FromDateTime(Clock.GetUtcNow().UtcDateTime);
+        await LoadAsync(async () => data = await Queries.MineAsync(new PageRequest(PageNumber ?? 1, 10), Ct));
+    }
+
+    private async Task RequestAsync()
+    {
+        if (await SubmitAsync(() => SubmitUseCase.Handle(new(Input.Type, Input.StartDate, Input.EndDate, Input.StartsAtMidday, Input.EndsAtMidday, Input.Note), Ct)))
+        {
+            RedirectWithFlash("/me/time-off", "Request sent. You will be notified when it is decided.");
+        }
+    }
+
+    private async Task CancelAsync(Guid requestId)
+    {
+        if (await SubmitAsync(() => CancelUseCase.Handle(requestId, Ct)))
+        {
+            RedirectWithFlash("/me/time-off", "Request cancelled.");
+        }
+    }
+
+    private sealed class LeaveInput
+    {
+        public LeaveType Type { get; set; } = LeaveType.Annual;
+        public DateOnly? StartDate { get; set; }
+        public DateOnly? EndDate { get; set; }
+        public bool StartsAtMidday { get; set; }
+        public bool EndsAtMidday { get; set; }
+        public string? Note { get; set; }
+    }
+}

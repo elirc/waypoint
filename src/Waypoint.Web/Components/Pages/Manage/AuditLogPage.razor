@@ -1,0 +1,104 @@
+@page "/settings/audit-log"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.AuditRead)]
+@inherits AppPage
+@using Waypoint.Application.Reporting
+@inject SearchAuditLog UseCase
+
+<PageHeader Title="Audit log" Subtitle="Who did what, and when. Entries are written with the change they describe and can never be edited or deleted.">
+    <a class="btn" href="@ExportUrl()" data-enhance-nav="false" download>Export CSV</a>
+</PageHeader>
+
+@* A plain GET form: filters live in the URL, so a filtered view can be bookmarked, shared and paged. No antiforgery token is needed because nothing changes. *@
+<form method="get" action="/settings/audit-log" class="toolbar" role="search" aria-label="Filter the audit log">
+    <Field Label="Actor" For="actor">
+        <input id="actor" name="actor" value="@Actor" maxlength="100" placeholder="Name contains…" />
+    </Field>
+    <Field Label="Action" For="action">
+        <input id="action" name="action" value="@Action" maxlength="80" placeholder="e.g. leave_request" />
+    </Field>
+    <Field Label="Entity type" For="entity">
+        <input id="entity" name="entity" value="@Entity" maxlength="80" placeholder="e.g. ExpenseClaim" />
+    </Field>
+    <Field Label="From" For="from">
+        <input id="from" name="from" type="date" value="@Fmt.IsoDate(From)" />
+    </Field>
+    <Field Label="To" For="to">
+        <input id="to" name="to" type="date" value="@Fmt.IsoDate(To)" />
+    </Field>
+    <button type="submit" class="btn btn-primary">Filter</button>
+    @if (HasFilter)
+    {
+        <a class="btn" href="/settings/audit-log">Clear</a>
+    }
+</form>
+
+@if (entries is not null)
+{
+    <Card Flush="true">
+        @if (entries.Items.Count == 0)
+        {
+            <EmptyState Title="@(HasFilter ? "No entries match these filters" : "Nothing has been recorded yet")" Message="@(HasFilter ? "Widen the date range or clear a filter." : "Changes made in Waypoint appear here as they happen.")" />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Entity</th><th>Summary</th></tr></thead>
+                    <tbody>
+                        @foreach (var entry in entries.Items)
+                        {
+                            <tr>
+                                <td class="nowrap">@Fmt.DateTime(entry.OccurredAt)</td>
+                                <td>@entry.ActorName</td>
+                                <td><a href="@($"/settings/audit-log?action={Uri.EscapeDataString(entry.Action)}")"><code>@entry.Action</code></a></td>
+                                <td><a href="@($"/settings/audit-log?entity={Uri.EscapeDataString(entry.EntityType)}&entityId={entry.EntityId}")" title="Everything that happened to this record">@entry.EntityType</a></td>
+                                <td class="wrap">@entry.Summary</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="entries.Page" TotalPages="entries.TotalPages" TotalCount="entries.TotalCount" />
+    <p class="muted">The export contains the newest @SearchAuditLog.ExportLimit.ToString("N0", System.Globalization.CultureInfo.InvariantCulture) matching entries. Times are UTC.</p>
+}
+
+@code {
+    private PagedResult<AuditEntryDto>? entries;
+
+    [SupplyParameterFromQuery(Name = "actor")] private string? Actor { get; set; }
+    [SupplyParameterFromQuery(Name = "action")] private string? Action { get; set; }
+    [SupplyParameterFromQuery(Name = "entity")] private string? Entity { get; set; }
+    [SupplyParameterFromQuery(Name = "entityId")] private Guid? EntityId { get; set; }
+    [SupplyParameterFromQuery(Name = "from")] private DateOnly? From { get; set; }
+    [SupplyParameterFromQuery(Name = "to")] private DateOnly? To { get; set; }
+    [SupplyParameterFromQuery(Name = "page")] private int? PageNumber { get; set; }
+
+    private bool HasFilter => !string.IsNullOrWhiteSpace(Actor) || !string.IsNullOrWhiteSpace(Action) || !string.IsNullOrWhiteSpace(Entity) || EntityId is not null || From is not null || To is not null;
+
+    private AuditLogFilter Filter => new(Actor, Action, Entity, EntityId, From, To);
+
+    protected override Task OnInitializedAsync() =>
+        LoadAsync(async () => entries = await UseCase.Handle(Filter, new PageRequest(PageNumber ?? 1, 50), Ct));
+
+    private string ExportUrl()
+    {
+        var parts = new List<string>();
+        void Add(string name, string? value)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                parts.Add($"{name}={Uri.EscapeDataString(value)}");
+            }
+        }
+
+        Add("actor", Actor);
+        Add("action", Action);
+        Add("entityType", Entity);
+        Add("entityId", EntityId?.ToString());
+        Add("from", Fmt.IsoDate(From));
+        Add("to", Fmt.IsoDate(To));
+        return "/api/v1/audit-log/export" + (parts.Count > 0 ? "?" + string.Join('&', parts) : "");
+    }
+}

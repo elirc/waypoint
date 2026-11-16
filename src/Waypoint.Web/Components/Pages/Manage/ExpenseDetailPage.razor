@@ -1,0 +1,161 @@
+@page "/expenses/{ClaimId:guid}"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.ExpensesApprove)]
+@inherits AppPage
+@using Waypoint.Application.Expenses
+@using Waypoint.Domain.Expenses
+@inject ExpenseQueries Queries
+@inject DecideExpenseClaim DecideUseCase
+
+@if (detail is not null)
+{
+    var claim = detail.Claim;
+    <PageHeader Title="@($"{Fmt.Label(claim.Category)} · {Fmt.Money(claim.Amount)}")" Subtitle="@($"Claimed by {claim.WorkerName}")" BackHref="/expenses" BackText="Expenses">
+        <Badge Text="@ManageUi.Label(claim.Status)" Tone="@ManageUi.Tone(claim.Status)" />
+    </PageHeader>
+
+    <FormErrors Error="@Error" />
+
+    @if (claim.PossibleDuplicate)
+    {
+        <Alert Kind="warning">
+            <strong>Possible duplicate.</strong> @claim.WorkerName has @(detail.Duplicates.Count == 1 ? "another claim" : $"{detail.Duplicates.Count} other claims") with the same date, category and amount:
+            @foreach (var other in detail.Duplicates)
+            {
+                <a href="@($"/expenses/{other.Id}")">@other.Description (@ManageUi.Label(other.Status).ToLowerInvariant())</a>@(other == detail.Duplicates[^1] ? "." : "; ")
+            }
+            Check that the same receipt was not entered twice before approving.
+        </Alert>
+    }
+    @if (claim.OverLimit)
+    {
+        <Alert Kind="warning">
+            <strong>Above the policy limit</strong>@(detail.Limit is { Amount: { } limitAmount } ? $" of {Fmt.Money(new Money(limitAmount, detail.Limit.Currency))} per {Fmt.Label(claim.Category).ToLowerInvariant()} claim" : "").
+            Justification given: “@claim.Justification”
+        </Alert>
+    }
+
+    <div class="grid-2">
+        <Card Title="Claim">
+            <dl class="dl">
+                <dt>Worker</dt><dd>@claim.WorkerName</dd>
+                <dt>Expense date</dt><dd>@Fmt.Date(claim.ExpenseDate)</dd>
+                <dt>Category</dt><dd>@Fmt.Label(claim.Category)</dd>
+                <dt>Amount</dt><dd>@Fmt.Money(claim.Amount)</dd>
+                <dt>Description</dt><dd>@claim.Description</dd>
+                @if (claim.Justification is not null && !claim.OverLimit)
+                {
+                    <dt>Justification</dt><dd>@claim.Justification</dd>
+                }
+                <dt>Receipt</dt>
+                <dd>
+                    @if (claim.ReceiptFileId is { } fileId)
+                    {
+                        <a href="@($"/files/{fileId}")" data-enhance-nav="false">@(detail.ReceiptFileName ?? "Download receipt")</a>
+                    }
+                    else
+                    {
+                        <Badge Text="No receipt attached" Tone="warning" />
+                    }
+                </dd>
+                <dt>Submitted</dt><dd>@Fmt.DateTime(claim.SubmittedAt)@(claim.SubmissionCount > 1 ? $" (submission {claim.SubmissionCount})" : "")</dd>
+            </dl>
+        </Card>
+
+        <Card Title="Decision">
+            @if (detail.CanDecide)
+            {
+                <form method="post" @formname="approve" @onsubmit="ApproveAsync" class="form form-wide">
+                    <AntiforgeryToken />
+                    @if (claim.Amount.Currency != detail.PayCurrency)
+                    {
+                        <Field Label="@($"Exchange rate: {detail.PayCurrency} for 1 {claim.Amount.Currency}")" For="fxRate" Errors="FieldErrors" Key="fxRate"
+                               Hint="@($"{claim.WorkerName} is paid in {detail.PayCurrency}. The rate you confirm is stored with the claim and used by payroll. Pre-filled with an indicative rate.")">
+                            <input id="fxRate" name="Approval.FxRate" type="number" step="any" min="0" value="@ManageUi.Rate(Approval.FxRate ?? detail.SuggestedRate)" required />
+                        </Field>
+                    }
+                    else
+                    {
+                        <p>@claim.WorkerName is paid in @detail.PayCurrency, so @Fmt.Money(claim.Amount) is reimbursed as claimed.</p>
+                    }
+                    <button type="submit" class="btn btn-primary">Approve for reimbursement</button>
+                </form>
+                <hr class="rule" />
+                <form method="post" @formname="reject" @onsubmit="RejectAsync" class="form form-wide">
+                    <AntiforgeryToken />
+                    <Field Label="Reason for declining" For="reason" Errors="FieldErrors" Key="reason" Hint="The worker sees this and can correct the claim and send it again.">
+                        <textarea id="reason" name="Rejection.Reason" rows="2" maxlength="500" required>@Rejection.Reason</textarea>
+                    </Field>
+                    <button type="submit" class="btn btn-danger">Decline</button>
+                </form>
+            }
+            else
+            {
+                <dl class="dl">
+                    <dt>Status</dt><dd>@ManageUi.Label(claim.Status)</dd>
+                    @if (claim.DecidedByName is not null)
+                    {
+                        <dt>Decided by</dt><dd>@claim.DecidedByName, @Fmt.DateTime(claim.DecidedAt)</dd>
+                    }
+                    @if (claim.Status is ExpenseClaimStatus.Approved or ExpenseClaimStatus.Reimbursed)
+                    {
+                        <dt>Reimbursement</dt><dd>@Fmt.Money(claim.Reimbursement)</dd>
+                        @if (claim.FxRate != 1m)
+                        {
+                            <dt>Exchange rate</dt><dd>1 @claim.Amount.Currency = @ManageUi.Rate(claim.FxRate) @claim.Reimbursement.Currency</dd>
+                        }
+                    }
+                    @if (claim.RejectionReason is not null && claim.Status == ExpenseClaimStatus.Rejected)
+                    {
+                        <dt>Reason</dt><dd>@claim.RejectionReason</dd>
+                    }
+                </dl>
+                @if (detail.IsOwner && claim.Status == ExpenseClaimStatus.Submitted)
+                {
+                    <p class="muted">This is your own claim, so someone else has to review it.</p>
+                }
+            }
+        </Card>
+    </div>
+}
+
+@code {
+    private ExpenseClaimDetailDto? detail;
+
+    [Parameter] public Guid ClaimId { get; set; }
+
+    [SupplyParameterFromForm(FormName = "approve")] private ApprovalInput Approval { get; set; } = null!;
+    [SupplyParameterFromForm(FormName = "reject")] private RejectionInput Rejection { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Approval ??= new();
+        Rejection ??= new();
+        await LoadAsync(async () => detail = await Queries.GetAsync(ClaimId, Ct));
+    }
+
+    private async Task ApproveAsync()
+    {
+        if (await SubmitAsync(() => DecideUseCase.ApproveAsync(new(ClaimId, Approval.FxRate), Ct)))
+        {
+            RedirectWithFlash("/expenses", "Claim approved. It will be reimbursed in the next payroll run.");
+        }
+    }
+
+    private async Task RejectAsync()
+    {
+        if (await SubmitAsync(() => DecideUseCase.RejectAsync(new(ClaimId, Rejection.Reason ?? ""), Ct)))
+        {
+            RedirectWithFlash("/expenses", "Claim declined. The worker has been told why.");
+        }
+    }
+
+    private sealed class ApprovalInput
+    {
+        public decimal? FxRate { get; set; }
+    }
+
+    private sealed class RejectionInput
+    {
+        public string? Reason { get; set; }
+    }
+}
