@@ -1,0 +1,40 @@
+# Local production-like stack:  docker compose up --build   → http://localhost:8080
+# The `migrate` service applies the schema and demo data once, then the web app starts.
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: waypoint
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d waypoint"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build: .
+    command: ["seed-demo"]
+    environment: &app-env
+      ConnectionStrings__Default: Host=db;Database=waypoint;Username=postgres;Password=${POSTGRES_PASSWORD:-postgres}
+      App__BaseUrl: http://localhost:8080
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    build: .
+    environment: *app-env
+    ports:
+      - "8080:8080"
+    volumes:
+      - files:/data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
+  files:

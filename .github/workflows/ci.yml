@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      WAYPOINT_TEST_PG: Host=localhost;Port=5432;Username=postgres;Password=postgres
+      DOTNET_NOLOGO: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Restore
+        run: dotnet restore Waypoint.slnx
+      - name: Build (warnings are errors)
+        run: dotnet build Waypoint.slnx --no-restore -c Release
+      - name: Vulnerable packages
+        run: |
+          dotnet list Waypoint.slnx package --vulnerable --include-transitive | tee audit.txt
+          ! grep -q "has the following vulnerable packages" audit.txt
+      - name: Test
+        run: dotnet test Waypoint.slnx --no-build -c Release --logger "trx" --results-directory TestResults
+      - name: Model matches migrations
+        run: |
+          dotnet tool restore
+          dotnet dotnet-ef migrations has-pending-model-changes --project src/Waypoint.Infrastructure --startup-project src/Waypoint.Web --configuration Release --no-build
+        env:
+          ConnectionStrings__Default: Host=localhost;Port=5432;Database=waypoint_ci;Username=postgres;Password=postgres
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: TestResults
