@@ -73,6 +73,15 @@ several clients with `Task.WhenAll`.
 | Record a client payment | unique (invoice, bank reference); invoice `Version` | 4 parallel → 1 recorded |
 | Issue an invoice | counter row lock; unique (organization, number) | 6 parallel approvals → INV-0001…0006 |
 
+> **Integration note (orchestrator, 17 Nov 2026).** The "Pay a run" row was right about money and wrong about
+> availability. The unique key did prevent every double payment, but about one full Pay-suite run in four the
+> parallel test got a 500: two requests inserted their payment rows in primary-key order, the keys were fresh per
+> request, so the two transactions took the idempotency index's locks in opposite orders and PostgreSQL killed one
+> as a deadlock. EF Core then wrapped it as a "transient failure", which the lost-race check did not recognise.
+> The guard is now a row lock on the run taken *before* reading it (`IAppDb.LockForUpdateAsync`), so the second
+> request waits and then sees the first one's payments. The lesson generalises: **a unique index proves the outcome
+> is correct; it does not make concurrent requests behave well.** Chapter 90 has the full story.
+
 ### B. The provider's answer is lost, late, or "no"
 
 | Situation | Behaviour | Proof |

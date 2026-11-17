@@ -11,19 +11,38 @@ the options on the table, what we chose and why, what we rejected and why, what 
 
 | # | Chapter | Written by |
 |---|---|---|
-| 00 | [How to read this journal](00-how-to-read-this.md) | Orchestrator |
-| 01 | [The product: what an Employer of Record actually sells](01-the-product.md) | Orchestrator |
-| 02 | [Choosing the stack](02-choosing-the-stack.md) | Orchestrator |
-| 03 | [Architecture: a modular monolith with executable rules](03-architecture.md) | Orchestrator |
-| 04 | [Build order: why the foundation came first](04-build-order.md) | Orchestrator |
-| 05 | [The foundation, decision by decision](05-the-foundation.md) | Orchestrator |
-| 06 | [Agentic engineering: briefs, ownership, worktrees, verification](06-agentic-engineering.md) | Orchestrator |
-| 10–19 | People: hiring, contracts, onboarding, compliance, offboarding | People agent |
-| 20–29 | Pay: payroll, contractor payments, billing | Pay agent |
-| 30–39 | Manage: time off, expenses, benefits, integrations, reporting | Manage agent |
-| 90 | [Integration: merging three agents' work](90-integration.md) | Orchestrator |
-| 91 | [Review findings and the defect table](91-review-and-defects.md) | Orchestrator |
-| 92 | [Retrospective and what to build next](92-retrospective.md) | Orchestrator |
+| 00 | [How to read this journal](00-how-to-read-this.md) | Orchestrator (Fable) |
+| 01 | [The product: what an Employer of Record actually sells](01-the-product.md) | Orchestrator (Fable) |
+| 02 | [Choosing the stack](02-choosing-the-stack.md) | Orchestrator (Fable) |
+| 03 | [Architecture: a modular monolith with executable rules](03-architecture.md) | Orchestrator (Fable) |
+| 04 | [Build order: why the foundation came first](04-build-order.md) | Orchestrator (Fable) |
+| 05 | [The foundation, decision by decision](05-the-foundation.md) | Orchestrator (Fable) |
+| 06 | [Agentic engineering: briefs, ownership, worktrees, verification](06-agentic-engineering.md) | Orchestrator (Fable) |
+| 10 | [The People domain model](10-people-domain-model.md) | People agent (Fable) |
+| 11 | [The cost calculator and saved quotes](11-cost-calculator-and-quotes.md) | People agent (Fable) |
+| 12 | [The hire flow and contracts](12-hire-flow-and-contracts.md) | People agent (Fable) |
+| 13 | [Onboarding and documents](13-onboarding-and-documents.md) | People agent (Fable) |
+| 14 | [Compliance, compensation changes and offboarding](14-compliance-and-offboarding.md) | People agent (Fable) |
+| 20 | [The Pay domain model](20-pay-domain-model.md) | Pay agent (Fable) |
+| 21 | [The gross-to-net engine](21-gross-to-net-engine.md) | Pay agent (Fable) |
+| 22 | [Payroll runs and approval](22-payroll-runs-and-approval.md) | Pay agent (Fable) |
+| 23 | [Contractor invoices and payments](23-contractor-invoices-and-payments.md) | Pay agent (Fable) |
+| 24 | [FX and client billing](24-fx-and-client-billing.md) | Pay agent (Fable) |
+| 25 | [Money movement: the failure modes, one by one](25-money-movement-failure-modes.md) | Pay agent (Fable) |
+| 30 | [Time off: a ledger, not a number](30-time-off-ledger-and-policies.md) | Manage agent (Fable) |
+| 31 | [Expenses and reimbursement](31-expenses-and-reimbursement.md) | Manage agent (Fable) |
+| 32 | [Benefits](32-benefits.md) | Manage agent (Fable) |
+| 33 | [The payroll seam: three features feed payroll without knowing it exists](33-payroll-seam.md) | Manage agent (Fable) |
+| 34 | [Webhooks and SSRF](34-webhooks-and-ssrf.md) | Manage agent (Fable) |
+| 35 | [Audit log, reports and the operations console](35-audit-reporting-and-operations.md) | Manage agent (Fable) |
+| 90 | [Integration: merging three agents' work](90-integration.md) | Orchestrator (Opus) |
+| 91 | [Independent review and the defect table](91-review-and-defects.md) | Orchestrator (Opus) |
+| 92 | [Retrospective and what to build next](92-retrospective.md) | Orchestrator (Opus) |
+
+Chapters 00–06 were written before and during the parallel build; module chapters by the agent that built the
+module; 90–92 after integration. The Pay agent stopped before integration and the remaining work was finished
+with Claude Opus (chapter 90 explains). Where a later chapter corrects an earlier one, the earlier chapter carries a
+dated integration note rather than being silently rewritten.
 
 ## Chapter template (module chapters must follow it)
 
