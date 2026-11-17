@@ -11,7 +11,7 @@
 | Modules | Foundation (identity, tenancy, outbox, files, audit) · People · Pay · Manage |
 | Domain | 15 countries, 19 currencies, 47 database tables, 108 use-case classes |
 | Interfaces | Server-rendered web app for staff and workers · versioned JSON API with API keys · signed webhooks |
-| Tests | __TESTS__ |
+| Tests | 700: 486 unit, 7 architecture fitness functions, 207 integration against real PostgreSQL (migrations applied each run); plus a 587-check UI sweep |
 | Code | ~33,000 lines of C#, Razor and CSS (excluding generated migrations), ~8,700 of them tests |
 | Journal | 27 chapters, ~3,500 lines |
 | Agents | 3 module agents in parallel (Claude Fable), 1 independent reviewer (Claude Opus), 1 orchestrator (Fable, then Opus) |
@@ -44,6 +44,7 @@ executing code under realistic conditions and then refusing to accept "flaky" as
 | Each module invented its own FX table | Three diverging rate sources; an integration refactor | Treat any "you cannot see X, so work around it" in a brief as a missing foundation item |
 | An ordering bug in the foundation passed tests for days | Hidden until more events existed | Test ordering with many events in one transaction, not three |
 | The deadlock was invisible on the Pay agent's branch | One production-grade bug reached integration | Ask agents to run concurrency tests in a loop, and say so in the brief |
+| Two high-severity design errors (worker-identity takeover, client self-funding) survived 690 tests | Found only by the independent review (chapter 91) | Commission the independent review earlier — after the foundation, not only at the end — and give it the business model, not just the code |
 
 Note what is *not* on this list: "the agents wrote bad code". The code was good. Nearly every problem was in the
 environment, the briefs, or the foundation — the parts the orchestrator owned. That is the normal shape of
@@ -54,7 +55,7 @@ the setup.**
 
 Solid for the parts it covers: authorization in every use case, tenant isolation enforced three ways, money in
 exact decimal with currency-aware rounding, idempotent money movement, an outbox, migrations, health checks,
-security headers, rate limiting, CI, a container image. Before real customers it still needs:
+security headers, rate limiting, CI, a container image. Before real customers it still needs (the review's accepted risks in chapter 91 belong on this list too — notably antiforgery for cookie-authenticated API writes):
 
 1. **Real integrations behind the existing ports** — a payout provider (with webhooks and reconciliation), an
    e-signature provider, an email provider, object storage with virus scanning. The ports exist; the adapters do not.

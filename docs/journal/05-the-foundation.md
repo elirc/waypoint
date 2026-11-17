@@ -73,6 +73,11 @@ a product in itself (role editor, migration when permissions are added) and make
 check a query. The permission *strings* are already the right abstraction, so adding custom roles
 later changes one lookup, not every call site.
 
+> **Integration note (17 Nov 2026).** This table had a design error that no test caught: it gave the client's
+> finance role `billing.manage`, so a client could record its *own* payment and release payroll unfunded. Some
+> permissions belong to the provider, not to any customer role; they are now "platform-operated". Chapter 91
+> tells the story — it is the best example in this journal of a bug that is a wrong model of the business rather
+> than a wrong line of code.
 **The check lives in the use case, not the page.** A page attribute hides a page; the API calls the
 same use case and has no page. So the first line of nearly every use case is
 `currentUser.Require(Permissions.X)`, and the test `Api_enforces_permissions_in_the_use_case_not_just_the_page`
