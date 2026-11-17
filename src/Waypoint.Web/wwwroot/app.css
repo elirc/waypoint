@@ -88,6 +88,10 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fo
   .nav-button { display: inline-flex; cursor: pointer; font-size: 1.3rem; padding: 0 .25rem; }
   .topbar { padding: .6rem 1rem; gap: .6rem; flex-wrap: wrap; }
   .content { padding: 1rem; }
+  /* The account page is still one tap away in the nav; this keeps Sign out on the first line. */
+  .topbar-account { display: none; }
+  .topbar .org-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .topbar { flex-wrap: nowrap; }
 }
 
 /* ── Auth pages ────────────────────────────────────────────── */

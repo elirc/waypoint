@@ -19,16 +19,17 @@
         {
             <div class="table-wrap">
                 <table class="table">
-                    <thead><tr><th>Period</th><th>Pay day</th><th class="num">Gross</th><th class="num">Net pay</th><th>Status</th></tr></thead>
+                    <thead><tr><th>Period</th><th class="num">Net pay</th><th>Status</th><th>Pay day</th><th class="num">Gross</th></tr></thead>
                     <tbody>
                         @foreach (var slip in pay.Payslips.Items)
                         {
                             <tr>
                                 <td><a href="@($"/me/pay/payslips/{slip.Id}")">@(new PayPeriod(slip.Year, slip.Month).Label)</a></td>
-                                <td>@Fmt.Date(slip.PayDate)</td>
-                                <td class="num">@Fmt.Money(slip.Gross)</td>
+                                @* Net pay first: on a phone it is the column a worker opens this page for, and later columns scroll off-screen. *@
                                 <td class="num"><strong>@Fmt.Money(slip.Net)</strong></td>
                                 <td><Badge Text="@(slip.PaymentStatus == PaymentStatus.Succeeded ? "Paid" : "Payment scheduled")" Tone="@(slip.PaymentStatus == PaymentStatus.Succeeded ? "success" : "info")" /></td>
+                                <td>@Fmt.Date(slip.PayDate)</td>
+                                <td class="num">@Fmt.Money(slip.Gross)</td>
                             </tr>
                         }
                     </tbody>

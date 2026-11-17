@@ -24,7 +24,7 @@
                         <span class="count" aria-label="@unread unread">@unread</span>
                     }
                 </a>
-                <a class="topbar-link" href="/account">@CurrentUser.DisplayName</a>
+                <a class="topbar-link topbar-account" href="/account">@CurrentUser.DisplayName</a>
                 <form method="post" action="/auth/logout" class="inline">
                     <AntiforgeryToken />
                     <button type="submit" class="btn btn-ghost btn-sm">Sign out</button>

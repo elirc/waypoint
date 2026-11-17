@@ -2,7 +2,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Waypoint.Application.Abstractions;
 using Waypoint.Application.Common;
+using Waypoint.Domain.Identity;
 using Waypoint.Domain.Platform;
+using Waypoint.Domain.Workforce;
 
 namespace Waypoint.Application.Platform;
 
@@ -86,6 +88,19 @@ public sealed class DownloadFile(IAppDb db, ICurrentUser currentUser, IFileStora
         {
             // 404, not 403: do not confirm that the id exists.
             throw new NotFoundException("File");
+        }
+
+        // A people manager holds approval permissions (e.g. expenses.approve) only for their direct reports, so a
+        // file belonging to a worker must belong to one of THEIR reports — not to anyone in the organization.
+        if (!isOwner && currentUser.Role == OrgRole.PeopleManager && file.OwnerWorkerId is { } workerId)
+        {
+            var managerWorkerId = currentUser.WorkerId;
+            var isDirectReport = managerWorkerId is not null
+                && await db.Set<Worker>().AnyAsync(w => w.Id == workerId && w.ManagerWorkerId == managerWorkerId, ct);
+            if (!isDirectReport)
+            {
+                throw new NotFoundException("File");
+            }
         }
 
         return new FileDownload(file.FileName, file.ContentType, await storage.OpenReadAsync(file, ct));

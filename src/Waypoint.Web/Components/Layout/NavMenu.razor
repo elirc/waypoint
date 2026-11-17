@@ -56,6 +56,9 @@
         @Item(Permissions.IntegrationsManage, "settings/webhooks", "Webhooks")
         @Item(Permissions.AuditRead, "settings/audit-log", "Audit log")
 
+        <div class="nav-section">You</div>
+        <NavLink class="nav-link" href="account">Account</NavLink>
+
         @if (CurrentUser.IsPlatformAdmin)
         {
             <div class="nav-section">Platform</div>
