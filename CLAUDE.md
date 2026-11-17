@@ -76,14 +76,14 @@ A feature in module `M` touches exactly these places — nothing is registered i
 - EF Core silently skips get-only auto-properties. Persisted properties need a `private set`; computed ones need `builder.Ignore(...)`.
 - Every entity needs an `IEntityTypeConfiguration` with an explicit snake_case plural `ToTable("…")`; that is how it joins the model (architecture test checks).
 - Enums are stored as strings automatically. Renaming an enum member is a data migration.
-- Do not create EF migrations while modules are being built in parallel; the integrator generates them once. Tests and dev use `EnsureCreated` until then (`./scripts/dev.ps1 -Reset` after changing the model).
+- **Every model change needs a migration.** `$env:ASPNETCORE_ENVIRONMENT="Development"; dotnet dotnet-ef migrations add <Name> --project src/Waypoint.Infrastructure --startup-project src/Waypoint.Web --output-dir Persistence/Migrations`. Integration tests apply migrations (not `EnsureCreated`), and CI fails on `has-pending-model-changes`. (During the parallel build no migrations existed; the integrator generated `InitialSchema` once all three modules had merged.)
 - `xUnit` creates a new test-class instance per test; shared state lives in `WaypointFactory`. Put `[Collection("app")]` on integration test classes and create a fresh org per test (`factory.CreateOrgAsync()`).
 - Blazor redirects carry absolute `Location` headers: assert with `response.RedirectPath()`.
 - PowerShell 5.1: no `&&`; write commit messages to a file and use `git commit -F`.
 
 ## Working in parallel (agents)
 
-Each agent owns the folders named in its brief (`docs/briefs/`). Do not edit files outside them. If a foundation
+Each agent owns the folders named in its brief (`docs/briefs/`). Do not add migrations from a parallel branch; leave model changes for the integrator. Do not edit files outside them. If a foundation
 file truly must change, make the smallest additive change and list it under "Foundation changes" in your handoff —
 never rename or remove an existing member. Do not add NuGet packages without listing them in the handoff.
 Verify with `dotnet build Waypoint.slnx` and `dotnet test Waypoint.slnx` (all three test projects) before handing off,
