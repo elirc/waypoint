@@ -14,6 +14,17 @@ public sealed class ForbiddenException(string message) : AppException(message);
 /// <summary>409 — the request conflicts with current state (duplicate, stale version, already processed).</summary>
 public sealed class ConflictException(string message) : AppException(message);
 
+/// <summary>Recognises "another request got there first" from the database, provider-neutrally (SQLSTATE codes).</summary>
+public static class DatabaseRaces
+{
+    /// <summary>23505 unique_violation, 40P01 deadlock_detected, 40001 serialization_failure.</summary>
+    public static bool IsLostRace(Exception exception) =>
+        exception is Microsoft.EntityFrameworkCore.DbUpdateException and not Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException
+        && exception.InnerException is System.Data.Common.DbException { SqlState: "23505" or "40P01" or "40001" };
+
+    public const string Message = "Someone else made a conflicting change at the same moment. Reload the page and try again.";
+}
+
 /// <summary>400 with per-field messages. Field keys are camelCase property names of the command.</summary>
 public sealed class ValidationException(IReadOnlyDictionary<string, string[]> errors)
     : AppException("Please fix the highlighted fields.")

@@ -20,9 +20,22 @@ public sealed record PayoutRequested(int NewPayments, int Retried, bool AlreadyC
 /// <summary>Releases net pay for an approved run. Requires the client's funding invoice to be paid first.</summary>
 public sealed class PayPayrollRun(IAppDb db, ICurrentUser currentUser, IAuditLog audit, TimeProvider clock) : IUseCase
 {
-    public async Task<PayoutRequested> Handle(Guid runId, CancellationToken ct)
+    public Task<PayoutRequested> Handle(Guid runId, CancellationToken ct)
     {
         currentUser.Require(Permissions.PayrollApprove);
+
+        // Concurrent payouts of one run used to deadlock: each request inserted its payment rows in primary-key
+        // order, and the keys are fresh per request, so two transactions took the idempotency index's locks in
+        // opposite orders. Locking the run first makes the second request wait and then see the first one's payments.
+        return db.InTransactionAsync(async () =>
+        {
+            await db.LockForUpdateAsync<PayrollRun>(runId, ct);
+            return await PayLockedAsync(runId, ct);
+        }, ct);
+    }
+
+    private async Task<PayoutRequested> PayLockedAsync(Guid runId, CancellationToken ct)
+    {
         var now = clock.GetUtcNow();
         var run = await PayrollMapping.LoadRunAsync(db, runId, ct);
         if (run.Status == PayrollRunStatus.Paid)

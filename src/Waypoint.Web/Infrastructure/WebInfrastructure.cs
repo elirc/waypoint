@@ -106,6 +106,7 @@ public sealed class AppExceptionHandler(ILogger<AppExceptionHandler> logger) : I
             ForbiddenException => (StatusCodes.Status403Forbidden, "Forbidden", "forbidden"),
             ConflictException => (StatusCodes.Status409Conflict, "Conflict", "conflict"),
             DbUpdateConcurrencyException => (StatusCodes.Status409Conflict, "Conflict", "stale_version"),
+            _ when DatabaseRaces.IsLostRace(exception) => (StatusCodes.Status409Conflict, "Conflict", "conflict"),
             DomainException domain => (StatusCodes.Status422UnprocessableEntity, "Business rule violated", domain.Code),
             _ => (StatusCodes.Status500InternalServerError, "Unexpected error", "unexpected"),
         };
@@ -122,6 +123,7 @@ public sealed class AppExceptionHandler(ILogger<AppExceptionHandler> logger) : I
             // Never leak internals: only messages of expected exception types are user-safe.
             Detail = status == StatusCodes.Status500InternalServerError ? "Something went wrong on our side."
                 : exception is DbUpdateConcurrencyException ? "The record was changed by someone else. Fetch it again and retry."
+                : DatabaseRaces.IsLostRace(exception) ? DatabaseRaces.Message
                 : exception.Message,
             Type = $"https://waypoint.example/problems/{code}",
         };

@@ -72,8 +72,7 @@ internal static class PayDb
     /// "The database refused because someone else got there first", read through the provider-neutral
     /// <see cref="DbException.SqlState"/>: 23505 unique_violation, 40P01 deadlock_detected, 40001 serialization_failure.
     /// </summary>
-    public static bool IsLostRace(DbUpdateException exception) =>
-        exception is not DbUpdateConcurrencyException && exception.InnerException is DbException { SqlState: "23505" or "40P01" or "40001" };
+    public static bool IsLostRace(DbUpdateException exception) => DatabaseRaces.IsLostRace(exception);
 
     /// <summary>
     /// Saves, translating a lost race into a 409. The unique index is the real guard against two requests doing
