@@ -740,6 +740,11 @@ namespace Waypoint.Infrastructure.Persistence.Migrations
                     b.HasIndex("WorkerId")
                         .HasDatabaseName("ix_memberships_worker_id");
 
+                    b.HasIndex("OrganizationId", "WorkerId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_memberships_organization_id_worker_id")
+                        .HasFilter("worker_id IS NOT NULL");
+
                     b.HasIndex("UserId", "OrganizationId")
                         .IsUnique()
                         .HasDatabaseName("ix_memberships_user_id_organization_id");

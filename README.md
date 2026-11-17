@@ -41,7 +41,7 @@ Sign in with any demo account (password `waypoint-demo-1`):
 | `emily.clarke@acme.test` | People manager who is also an employee |
 | `lukas.weber@acme.test` | Employee (Germany) |
 | `sofia.marin@acme.test` | Contractor (Spain) |
-| `ops@waypoint.test` | Platform operations |
+| `ops@waypoint.test` | Waypoint operations — records client payments, issues credit notes, sets billing FX rates; operations console |
 
 ## Test it
 

@@ -28,7 +28,7 @@ public interface ICurrentUser
 public static class CurrentUserExtensions
 {
     public static bool Can(this ICurrentUser user, string permission) =>
-        user.IsAuthenticated && Permissions.Has(user.Role, permission);
+        user.IsAuthenticated && (Permissions.PlatformOperated.Contains(permission) ? user.IsPlatformAdmin : Permissions.Has(user.Role, permission));
 
     /// <summary>Throws <see cref="ForbiddenException"/> unless the user holds <paramref name="permission"/>. First line of most use cases.</summary>
     public static void Require(this ICurrentUser user, string permission)

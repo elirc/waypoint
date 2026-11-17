@@ -229,7 +229,9 @@ public sealed class IdentityRuleTests
     [Fact]
     public void Permission_matrix_keeps_duties_separated()
     {
-        Assert.All(Permissions.All, p => Assert.True(Permissions.Has(OrgRole.Owner, p)));
+        Assert.All(Permissions.All.Except(Permissions.PlatformOperated), p => Assert.True(Permissions.Has(OrgRole.Owner, p)));
+        // Billing writes belong to Waypoint's operators, never to a client role — not even the client's owner (review F2).
+        Assert.All(Enum.GetValues<OrgRole>(), r => Assert.False(Permissions.Has(r, Permissions.BillingManage)));
         Assert.Empty(Permissions.For(OrgRole.Worker));
         Assert.False(Permissions.Has(OrgRole.HrManager, Permissions.PayrollApprove));
         Assert.False(Permissions.Has(OrgRole.FinanceManager, Permissions.WorkersManage));

@@ -44,6 +44,8 @@ internal sealed class MembershipConfiguration : IEntityTypeConfiguration<Members
         builder.ToTable("memberships");
         builder.Property(m => m.SecurityStamp).HasMaxLength(64);
         builder.HasIndex(m => new { m.UserId, m.OrganizationId }).IsUnique();
+        // One login per worker record: the last line of defence for the account-takeover rule in InviteMember.
+        builder.HasIndex(m => new { m.OrganizationId, m.WorkerId }).IsUnique().HasFilter("worker_id IS NOT NULL");
         builder.HasIndex(m => m.OrganizationId);
         builder.HasOne<User>().WithMany().HasForeignKey(m => m.UserId).OnDelete(DeleteBehavior.Cascade);
         builder.HasOne<Organization>().WithMany().HasForeignKey(m => m.OrganizationId).OnDelete(DeleteBehavior.Cascade);

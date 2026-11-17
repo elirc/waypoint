@@ -78,7 +78,9 @@ public sealed class EmailSender(IOptions<EmailOptions> emailOptions, IOptions<Ap
         var body = message.TextBody.Replace("{baseUrl}", appOptions.Value.BaseUrl.TrimEnd('/'), StringComparison.Ordinal);
         if (string.IsNullOrWhiteSpace(options.SmtpHost))
         {
-            logger.LogInformation("Email (not sent, SMTP not configured) to {To}: {Subject}\n{Body}", message.To, message.Subject, body);
+            // Recipient and subject only: bodies carry single-use links (invitations) that are credentials, and logs are
+            // read by more people, kept longer and copied further than mailboxes (review finding F5).
+            logger.LogInformation("Email not sent (SMTP not configured) to {To}: {Subject}", message.To, message.Subject);
             return;
         }
 

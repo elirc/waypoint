@@ -129,6 +129,12 @@ public sealed class ChangeCompensation(IAppDb db, ICurrentUser currentUser, IAud
     {
         currentUser.Require(Permissions.WorkersManage);
         var worker = await PeopleAccess.WorkerAsync(db, command.WorkerId, ct);
+        if (currentUser.WorkerId == worker.Id)
+        {
+            // Nobody sets their own pay (review, chapter 91) — the same rule as approving your own leave or expenses.
+            throw new ForbiddenException("You cannot change your own compensation. Ask another HR manager or an admin.");
+        }
+
         var today = PeopleAccess.Today(clock);
         var now = clock.GetUtcNow();
         var currency = string.IsNullOrWhiteSpace(command.Currency) ? worker.Compensation.Currency : command.Currency.Trim().ToUpperInvariant();

@@ -66,7 +66,8 @@ public sealed class PayrollRunAccessTests(WaypointFactory factory)
         Assert.Equal(HttpStatusCode.NotFound, (await intruder.PostAsync($"/api/v1/payroll-runs/{approval.RunId}/pay")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await intruder.GetAsync($"/api/v1/payslips/{payslipId}")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await intruder.GetAsync($"/api/v1/invoices/{approval.ClientInvoiceId}")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await intruder.PostJsonAsync($"/api/v1/invoices/{approval.ClientInvoiceId}/payments", new { amount = 1, receivedOn = "2026-11-16", reference = "X" })).StatusCode);
+        // Recording payments is a Waypoint-operator action, so the intruder here is the other organization's operator.
+        Assert.Equal(HttpStatusCode.NotFound, (await (await _host.ClientForAsync(other.Operator)).PostJsonAsync($"/api/v1/invoices/{approval.ClientInvoiceId}/payments", new { amount = 1, receivedOn = "2026-11-16", reference = "X" })).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await intruder.GetAsync($"/payroll/runs/{approval.RunId}")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await intruder.GetAsync($"/payroll/payslips/{payslipId}")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await intruder.GetAsync($"/billing/invoices/{approval.ClientInvoiceId}")).StatusCode);

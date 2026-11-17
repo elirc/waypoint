@@ -115,15 +115,16 @@ public sealed class WaypointFactory : WebApplicationFactory<Program>, IAsyncLife
         var organization = Organization.Create($"Test Org {tag}", "US", billingCurrency);
         db.Set<Organization>().Add(organization);
 
-        TestUser Add(OrgRole role)
+        TestUser Add(OrgRole role, bool platformAdmin = false)
         {
-            var user = User.Create($"{role}-{tag}@example.test".ToLowerInvariant(), $"{role} {tag}", _passwordHash);
+            var prefix = platformAdmin ? "operator" : role.ToString();
+            var user = User.Create($"{prefix}-{tag}@example.test".ToLowerInvariant(), $"{prefix} {tag}", _passwordHash, platformAdmin);
             db.Set<User>().Add(user);
             db.Set<Membership>().Add(Membership.Create(user.Id, organization.Id, role));
             return new TestUser(user.Id, user.Email, role, null);
         }
 
-        var org = new TestOrg(organization.Id, organization.Name, Add(OrgRole.Owner), Add(OrgRole.Admin), Add(OrgRole.HrManager), Add(OrgRole.FinanceManager), Add(OrgRole.PeopleManager));
+        var org = new TestOrg(organization.Id, organization.Name, Add(OrgRole.Owner), Add(OrgRole.Admin), Add(OrgRole.HrManager), Add(OrgRole.FinanceManager), Add(OrgRole.PeopleManager), Add(OrgRole.Admin, platformAdmin: true));
         await db.SaveChangesAsync();
         return org;
     }
@@ -205,7 +206,9 @@ public sealed record TestUser(Guid UserId, string Email, OrgRole Role, Guid? Wor
 
 public sealed record TestWorker(Guid WorkerId, string Email, string FullName, TestUser? Login);
 
-public sealed record TestOrg(Guid OrganizationId, string Name, TestUser Owner, TestUser Admin, TestUser Hr, TestUser Finance, TestUser Manager);
+/// <param name="Operator">A Waypoint operations user (platform admin) with a seat in this organization: the only kind of
+/// user who may record client payments, issue credit notes or set billing FX rates (see Permissions.PlatformOperated).</param>
+public sealed record TestOrg(Guid OrganizationId, string Name, TestUser Owner, TestUser Admin, TestUser Hr, TestUser Finance, TestUser Manager, TestUser Operator);
 
 /// <summary>All integration tests share one application + database. Put <c>[Collection("app")]</c> on every test class.</summary>
 [CollectionDefinition("app")]

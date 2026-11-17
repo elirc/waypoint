@@ -284,7 +284,7 @@ public sealed class IssueClientInvoice(IAppDb db, ICurrentUser currentUser, IInv
             var sequence = await numbers.NextAsync(series, ct);
             invoice.Issue(series, sequence, today, today.AddDays(PlatformFees.PaymentTermsDays), now);
             audit.Record("client_invoice.issued", nameof(ClientInvoice), invoice.Id, $"Issued {invoice.Number} for {invoice.Total}");
-            await notifier.NotifyPermissionAsync(Permissions.BillingManage, $"Invoice {invoice.Number} issued", $"{invoice.Title}: {invoice.Total}, due {PayText.Date(invoice.DueDate!.Value)}.", $"/billing/invoices/{invoice.Id}", ct);
+            await notifier.NotifyPermissionAsync(Permissions.BillingRead, $"Invoice {invoice.Number} issued", $"{invoice.Title}: {invoice.Total}, due {PayText.Date(invoice.DueDate!.Value)}.", $"/billing/invoices/{invoice.Id}", ct);
             await db.SaveChangesAsync(ct);
             return invoice.Number!;
         }, ct);

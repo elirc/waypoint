@@ -58,9 +58,12 @@
 
     private async Task ChangePasswordAsync()
     {
-        if (await SubmitAsync(() => ChangePasswordUseCase.Handle(new(Input.CurrentPassword ?? "", Input.NewPassword ?? ""), Ct)))
+        Waypoint.Application.Identity.SessionIdentity? session = null;
+        if (await SubmitAsync(async () => session = await ChangePasswordUseCase.Handle(new(Input.CurrentPassword ?? "", Input.NewPassword ?? ""), Ct)))
         {
-            RedirectWithFlash("/account", "Password updated.");
+            // Other sessions are now invalid; re-issue this one with the new security stamp so the user stays signed in here.
+            await SessionCookies.SignInAsync(HttpContext!, session!);
+            RedirectWithFlash("/account", "Password updated. You have been signed out on your other devices.");
         }
     }
 

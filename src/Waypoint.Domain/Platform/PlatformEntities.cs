@@ -161,6 +161,15 @@ public sealed class StoredFile : TenantEntity
         "application/pdf", "image/png", "image/jpeg", "text/plain", "text/csv", "text/html",
     };
 
+    /// <summary>
+    /// What people may UPLOAD as evidence (receipts, identity documents, invoice attachments). Narrower than
+    /// <see cref="AllowedContentTypes"/>, which also covers files the system generates (CSV exports, HTML contracts).
+    /// </summary>
+    public static readonly IReadOnlySet<string> UploadableDocumentTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "application/pdf", "image/png", "image/jpeg",
+    };
+
     private StoredFile()
     {
     }

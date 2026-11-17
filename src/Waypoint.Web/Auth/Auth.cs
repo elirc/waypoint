@@ -138,7 +138,7 @@ public static class SessionCookies
         }
 
         var validator = context.HttpContext.RequestServices.GetRequiredService<SessionValidator>();
-        if (await validator.IsCurrentAsync(membershipId, stamp, context.HttpContext.RequestAborted))
+        if (await validator.IsCurrentAsync(membershipId, stamp, context.Principal!.HasClaim(WaypointClaims.PlatformAdmin, "true"), context.HttpContext.RequestAborted))
         {
             cache.Set(cacheKey, true, RevalidateEvery);
         }
@@ -218,7 +218,9 @@ public sealed class PermissionPolicyProvider(IOptions<AuthorizationOptions> opti
         {
             // "perm:a|b" means "a OR b".
             var permissions = policyName[Permissions.Policy.Length..].Split('|');
-            return Build(user => RoleOf(user) is { } role && permissions.Any(p => Permissions.Has(role, p)));
+            return Build(user => RoleOf(user) is { } role && permissions.Any(p => Permissions.PlatformOperated.Contains(p)
+                ? user.HasClaim(WaypointClaims.PlatformAdmin, "true")
+                : Permissions.Has(role, p)));
         }
 
         return policyName switch

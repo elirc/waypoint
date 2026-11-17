@@ -60,7 +60,16 @@ public static class Permissions
         TimeOffApprove, TimeOffManage, ExpensesApprove, BenefitsManage,
     ];
 
-    private static readonly IReadOnlySet<string> Everything = All.ToHashSet(StringComparer.Ordinal);
+    /// <summary>
+    /// Permissions held by NO organization role — not even a client's Owner — only by Waypoint's own operators
+    /// (users with the platform-admin flag). Recording that a client paid, issuing credit notes, issuing or deleting
+    /// Waypoint's invoices and setting the FX rates a client is billed at are the provider's actions. When the
+    /// client's finance team held them, a client could mark its own payroll as funded and release net pay with no
+    /// money received (review finding F2, journal chapter 91).
+    /// </summary>
+    public static readonly IReadOnlySet<string> PlatformOperated = new HashSet<string>(StringComparer.Ordinal) { BillingManage };
+
+    private static readonly IReadOnlySet<string> Everything = All.Where(p => !PlatformOperated.Contains(p)).ToHashSet(StringComparer.Ordinal);
 
     private static readonly Dictionary<OrgRole, IReadOnlySet<string>> ByRole = new()
     {
@@ -73,7 +82,7 @@ public static class Permissions
         [OrgRole.FinanceManager] = Set(
             WorkersRead, PayrollRead, PayrollManage, PayrollApprove,
             ContractorInvoicesRead, ContractorInvoicesApprove, ContractorInvoicesPay,
-            BillingRead, BillingManage, ExpensesApprove, ReportsRead),
+            BillingRead, ExpensesApprove, ReportsRead),
         // A people manager's read/approve rights are further narrowed to direct reports inside the use cases.
         [OrgRole.PeopleManager] = Set(WorkersRead, TimeOffApprove, ExpensesApprove, ContractorInvoicesRead, ContractorInvoicesApprove),
         [OrgRole.Worker] = Set(),

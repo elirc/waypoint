@@ -17,6 +17,7 @@ public sealed class PayrollFlowTests(WaypointFactory factory)
         var org = await _host.CreateOrgAsync();
         var worker = await _host.AddWorkerAsync(org); // Germany, EUR 60,000, started January 2025
         var finance = await _host.ClientForAsync(org.Finance);
+        var ops = await _host.ClientForAsync(org.Operator); // Waypoint operations: records payments, credits, FX
         var admin = await _host.ClientForAsync(org.Admin);
 
         var runId = await finance.CreateRunAsync("DE", 2026, 10);
@@ -46,7 +47,7 @@ public sealed class PayrollFlowTests(WaypointFactory factory)
         var unfunded = await finance.PostAsync($"/api/v1/payroll-runs/{runId}/pay");
         Assert.Equal(HttpStatusCode.Conflict, unfunded.StatusCode);
 
-        await PayApi.Ok(finance.PostJsonAsync($"/api/v1/invoices/{invoice.Id}/payments", new { amount = 7_195.10m, receivedOn = "2026-11-16", reference = "WIRE-1" }));
+        await PayApi.Ok(ops.PostJsonAsync($"/api/v1/invoices/{invoice.Id}/payments", new { amount = 7_195.10m, receivedOn = "2026-11-16", reference = "WIRE-1" }));
         await PayApi.Ok(finance.PostAsync($"/api/v1/payroll-runs/{runId}/pay"));
         Assert.Equal(PayrollRunStatus.Approved, (await finance.GetRunAsync(runId)).Status); // payout is asynchronous
 

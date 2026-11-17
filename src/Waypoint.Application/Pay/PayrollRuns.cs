@@ -275,17 +275,24 @@ public sealed record RunVersionCommand(Guid RunId, uint? ExpectedVersion = null)
 
 public sealed class CalculatePayrollRun(IAppDb db, ICurrentUser currentUser, PayrollCalculation calculation, IAuditLog audit, TimeProvider clock) : IUseCase
 {
-    public async Task<PayrollCalculationOutcome> Handle(RunVersionCommand command, CancellationToken ct)
+    public Task<PayrollCalculationOutcome> Handle(RunVersionCommand command, CancellationToken ct)
     {
         currentUser.Require(Permissions.PayrollManage);
-        var run = await PayrollMapping.LoadRunAsync(db, command.RunId, ct);
-        PayDb.EnsureVersion(run.Version, command.ExpectedVersion, "This payroll run");
-        var outcome = await calculation.CalculateAsync(run, clock.Today(), clock.GetUtcNow(), ct);
-        audit.Record("payroll_run.calculated", nameof(PayrollRun), run.Id, $"Calculated {outcome.EmployeeCount} payslips, total cost {run.TotalCost}", new { outcome.EmployeeCount, totalCost = run.TotalCost.Amount, run.Currency });
-        // Two people calculating at once: the loser fails on the run's Version token (or on the payslip unique index
-        // when both start from an empty run). Either way nothing of the losing attempt is kept.
-        await db.SaveOrConflictAsync(PayrollMapping.RaceMessage, ct);
-        return outcome;
+
+        // Calculation, adding and removing adjustments all lock the run first. Adjusting a DRAFT run writes only the
+        // adjustment row, so the run's Version token cannot see it; without the lock a bonus removed while someone
+        // clicked Calculate could still be paid (review finding F3, journal chapter 91).
+        return db.InTransactionAsync(async () =>
+        {
+            await db.LockForUpdateAsync<PayrollRun>(command.RunId, ct);
+            var run = await PayrollMapping.LoadRunAsync(db, command.RunId, ct);
+            PayDb.EnsureVersion(run.Version, command.ExpectedVersion, "This payroll run");
+            var outcome = await calculation.CalculateAsync(run, clock.Today(), clock.GetUtcNow(), ct);
+            audit.Record("payroll_run.calculated", nameof(PayrollRun), run.Id, $"Calculated {outcome.EmployeeCount} payslips, total cost {run.TotalCost}", new { outcome.EmployeeCount, totalCost = run.TotalCost.Amount, run.Currency });
+            // Kept as a second line of defence: the Version token and the payslip unique index.
+            await db.SaveOrConflictAsync(PayrollMapping.RaceMessage, ct);
+            return outcome;
+        }, ct);
     }
 }
 
@@ -294,9 +301,18 @@ public sealed record AddPayrollAdjustmentCommand(Guid RunId, Guid? WorkerId, Pay
 /// <summary>Adds a manual bonus/allowance/deduction/reimbursement. The run drops back to draft: its payslips are now stale.</summary>
 public sealed class AddPayrollAdjustment(IAppDb db, ICurrentUser currentUser, IAuditLog audit, TimeProvider clock) : IUseCase
 {
-    public async Task<Guid> Handle(AddPayrollAdjustmentCommand command, CancellationToken ct)
+    public Task<Guid> Handle(AddPayrollAdjustmentCommand command, CancellationToken ct)
     {
         currentUser.Require(Permissions.PayrollManage);
+        return db.InTransactionAsync(async () =>
+        {
+            await db.LockForUpdateAsync<PayrollRun>(command.RunId, ct); // see CalculatePayrollRun
+            return await AddLockedAsync(command, ct);
+        }, ct);
+    }
+
+    private async Task<Guid> AddLockedAsync(AddPayrollAdjustmentCommand command, CancellationToken ct)
+    {
         var run = await PayrollMapping.LoadRunAsync(db, command.RunId, ct);
         run.EnsureInputsEditable();
 
@@ -330,9 +346,19 @@ public sealed class AddPayrollAdjustment(IAppDb db, ICurrentUser currentUser, IA
 
 public sealed class RemovePayrollAdjustment(IAppDb db, ICurrentUser currentUser, IAuditLog audit, TimeProvider clock) : IUseCase
 {
-    public async Task Handle(Guid runId, Guid adjustmentId, CancellationToken ct)
+    public Task Handle(Guid runId, Guid adjustmentId, CancellationToken ct)
     {
         currentUser.Require(Permissions.PayrollManage);
+        return db.InTransactionAsync(async () =>
+        {
+            await db.LockForUpdateAsync<PayrollRun>(runId, ct); // see CalculatePayrollRun
+            await RemoveLockedAsync(runId, adjustmentId, ct);
+            return true;
+        }, ct);
+    }
+
+    private async Task RemoveLockedAsync(Guid runId, Guid adjustmentId, CancellationToken ct)
+    {
         var run = await PayrollMapping.LoadRunAsync(db, runId, ct);
         var adjustment = await db.Set<PayrollAdjustment>().FirstOrDefaultAsync(a => a.Id == adjustmentId && a.PayrollRunId == run.Id, ct) ?? throw new NotFoundException("Adjustment");
         run.EnsureInputsEditable();
@@ -436,7 +462,7 @@ public sealed class ApprovePayrollRun(
                 await notifier.NotifyUserAsync(submitter, "Payroll approved", $"{country}, {run.Period.Label} was approved by {currentUser.DisplayName}.", $"/payroll/runs/{run.Id}", ct);
             }
 
-            await notifier.NotifyPermissionAsync(Permissions.BillingManage, $"Invoice {invoice.Number} issued", $"{invoice.Title}: {invoice.Total}, due {PayText.Date(invoice.DueDate!.Value)}. Payroll is paid out once it is funded.", $"/billing/invoices/{invoice.Id}", ct);
+            await notifier.NotifyPermissionAsync(Permissions.BillingRead, $"Invoice {invoice.Number} issued", $"{invoice.Title}: {invoice.Total}, due {PayText.Date(invoice.DueDate!.Value)}. Payroll is paid out once it is funded.", $"/billing/invoices/{invoice.Id}", ct);
 
             var workerIds = payslips.Select(p => p.WorkerId).ToList();
             var logins = await db.Set<Worker>().Where(w => workerIds.Contains(w.Id) && w.UserId != null).Select(w => new { w.Id, UserId = w.UserId!.Value }).ToListAsync(ct);

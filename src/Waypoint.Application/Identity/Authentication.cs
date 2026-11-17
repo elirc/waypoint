@@ -131,15 +131,23 @@ public sealed class SwitchOrganization(IAppDb db, ICurrentUser currentUser) : IU
 /// <summary>Checks that a session cookie still matches the membership it was issued for (role changes and removals revoke it).</summary>
 public sealed class SessionValidator(IAppDb db) : IScoped
 {
-    public Task<bool> IsCurrentAsync(Guid membershipId, string securityStamp, CancellationToken ct) =>
-        db.Set<Membership>().AnyAsync(m => m.Id == membershipId && m.SecurityStamp == securityStamp, ct);
+    /// <param name="claimsPlatformAdmin">What the cookie says; a session that claims operator rights the user no longer has is not current.</param>
+    public Task<bool> IsCurrentAsync(Guid membershipId, string securityStamp, bool claimsPlatformAdmin, CancellationToken ct) =>
+        (from m in db.Set<Membership>()
+         join u in db.Set<User>() on m.UserId equals u.Id
+         where m.Id == membershipId && m.SecurityStamp == securityStamp && (!claimsPlatformAdmin || u.IsPlatformAdmin)
+         select m.Id).AnyAsync(ct);
 }
 
 public sealed record ChangePasswordCommand(string CurrentPassword, string NewPassword);
 
+/// <summary>
+/// Changes the password and signs the user out everywhere else: a password change is what someone does when they
+/// suspect a session was stolen. Returns a fresh session for the caller so they stay signed in on this device.
+/// </summary>
 public sealed class ChangePassword(IAppDb db, ICurrentUser currentUser, IPasswordHasher hasher) : IUseCase
 {
-    public async Task Handle(ChangePasswordCommand command, CancellationToken ct)
+    public async Task<SessionIdentity> Handle(ChangePasswordCommand command, CancellationToken ct)
     {
         var userId = currentUser.RequireUserId();
         var user = await db.Set<User>().FirstAsync(u => u.Id == userId, ct);
@@ -147,7 +155,11 @@ public sealed class ChangePassword(IAppDb db, ICurrentUser currentUser, IPasswor
         validator.Must(hasher.Verify(user.PasswordHash, command.CurrentPassword ?? ""), "currentPassword", "That is not your current password.");
         validator.ThrowIfInvalid();
         user.ChangePassword(hasher.Hash(command.NewPassword));
+        var memberships = await db.Set<Membership>().Where(m => m.UserId == userId).ToListAsync(ct);
+        memberships.ForEach(m => m.RotateSecurityStamp());
         await db.SaveChangesAsync(ct);
+        return await SessionIdentities.FirstForUserAsync(db, user, currentUser.OrganizationId, ct)
+            ?? throw new NotFoundException("Membership");
     }
 }
 

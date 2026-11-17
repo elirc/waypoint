@@ -98,9 +98,10 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
         var org = await _host.CreateOrgAsync();
         await _host.AddWorkerAsync(org);
         var finance = await _host.ClientForAsync(org.Finance);
+        var ops = await _host.ClientForAsync(org.Operator); // Waypoint operations: records payments, credits, FX
         var admin = await _host.ClientForAsync(org.Admin);
-        await PayApi.Ok(finance.PostJsonAsync("/api/v1/fx-rates", new { baseCurrency = "EUR", quoteCurrency = "USD", rate = 1.10m, effectiveFrom = "2026-11-01", note = "November" }));
-        await PayApi.Ok(finance.PostJsonAsync("/api/v1/fx-rates", new { baseCurrency = "EUR", quoteCurrency = "USD", rate = 1.30m, effectiveFrom = "2026-12-01", note = "Not in effect yet" }));
+        await PayApi.Ok(ops.PostJsonAsync("/api/v1/fx-rates", new { baseCurrency = "EUR", quoteCurrency = "USD", rate = 1.10m, effectiveFrom = "2026-11-01", note = "November" }));
+        await PayApi.Ok(ops.PostJsonAsync("/api/v1/fx-rates", new { baseCurrency = "EUR", quoteCurrency = "USD", rate = 1.30m, effectiveFrom = "2026-12-01", note = "Not in effect yet" }));
 
         var october = await PayApi.ApprovedRunAsync(finance, admin, "DE", 2026, 10);
         var before = await finance.GetInvoiceAsync(october.ClientInvoiceId);
@@ -112,7 +113,7 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
         Assert.Equal(6_718.25m, funding.Amount.Amount); // 6,107.50 × 1.10
 
         // Finance enters a new rate effective today. New documents use it …
-        await PayApi.Ok(finance.PostJsonAsync("/api/v1/fx-rates", new { baseCurrency = "EUR", quoteCurrency = "USD", rate = 1.20m, effectiveFrom = "2026-11-16" }));
+        await PayApi.Ok(ops.PostJsonAsync("/api/v1/fx-rates", new { baseCurrency = "EUR", quoteCurrency = "USD", rate = 1.20m, effectiveFrom = "2026-11-16" }));
         var september = await PayApi.ApprovedRunAsync(finance, admin, "DE", 2026, 9);
         Assert.Equal(1.20m, (await finance.GetInvoiceAsync(september.ClientInvoiceId)).Lines.Single(l => l.Kind == ClientInvoiceLineKind.PayrollFunding).FxRate);
 
@@ -132,6 +133,7 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
         var org = await _host.CreateOrgAsync();
         await _host.AddWorkerAsync(org);
         var finance = await _host.ClientForAsync(org.Finance);
+        var ops = await _host.ClientForAsync(org.Operator); // Waypoint operations: records payments, credits, FX
         var hr = await _host.ClientForAsync(org.Hr);
         object Rate(string from, string to, decimal rate, string date) => new { baseCurrency = from, quoteCurrency = to, rate, effectiveFrom = date };
 
@@ -143,15 +145,17 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
         Assert.Equal(HttpStatusCode.Forbidden, (await hr.PostJsonAsync("/api/v1/fx-rates", Rate("EUR", "USD", 1.1m, "2026-11-10"))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await (await _host.ClientForAsync(org.Manager)).GetAsync("/api/v1/fx-rates")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await hr.GetAsync("/api/v1/fx-rates")).StatusCode); // payroll.read may look
+        // The client's own finance team may read rates but not set them: they are the rates the client is billed at (review F2).
+        Assert.Equal(HttpStatusCode.Forbidden, (await finance.PostJsonAsync("/api/v1/fx-rates", Rate("EUR", "USD", 0.5m, "2026-11-10"))).StatusCode);
 
-        await PayApi.Ok(finance.PostJsonAsync("/api/v1/fx-rates", Rate("eur", "usd", 1.1m, "2026-11-10")));
-        Assert.Equal(HttpStatusCode.BadRequest, (await finance.PostJsonAsync("/api/v1/fx-rates", Rate("EUR", "USD", 1.2m, "2026-11-10"))).StatusCode); // same pair and date: add a later one instead
-        Assert.Equal(HttpStatusCode.BadRequest, (await finance.PostJsonAsync("/api/v1/fx-rates", Rate("EUR", "EUR", 1m, "2026-11-10"))).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await finance.PostJsonAsync("/api/v1/fx-rates", Rate("EUR", "USD", 0m, "2026-11-11"))).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await finance.PostJsonAsync("/api/v1/fx-rates", Rate("EUR", "USD", 1.123456789m, "2026-11-11"))).StatusCode); // nine decimals
-        Assert.Equal(HttpStatusCode.BadRequest, (await finance.PostJsonAsync("/api/v1/fx-rates", Rate("EUR", "XXX", 1m, "2026-11-11"))).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await finance.PostJsonAsync("/api/v1/fx-rates", Rate("EUR", "USD", 1.1m, "2026-09-01"))).StatusCode); // back-dated too far
-        var future = await (await PayApi.Ok(finance.PostJsonAsync("/api/v1/fx-rates", Rate("JPY", "USD", 0.00661m, "2026-12-01")))).ReadJsonAsync<PayApi.IdResponse>();
+        await PayApi.Ok(ops.PostJsonAsync("/api/v1/fx-rates", Rate("eur", "usd", 1.1m, "2026-11-10")));
+        Assert.Equal(HttpStatusCode.BadRequest, (await ops.PostJsonAsync("/api/v1/fx-rates", Rate("EUR", "USD", 1.2m, "2026-11-10"))).StatusCode); // same pair and date: add a later one instead
+        Assert.Equal(HttpStatusCode.BadRequest, (await ops.PostJsonAsync("/api/v1/fx-rates", Rate("EUR", "EUR", 1m, "2026-11-10"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await ops.PostJsonAsync("/api/v1/fx-rates", Rate("EUR", "USD", 0m, "2026-11-11"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await ops.PostJsonAsync("/api/v1/fx-rates", Rate("EUR", "USD", 1.123456789m, "2026-11-11"))).StatusCode); // nine decimals
+        Assert.Equal(HttpStatusCode.BadRequest, (await ops.PostJsonAsync("/api/v1/fx-rates", Rate("EUR", "XXX", 1m, "2026-11-11"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await ops.PostJsonAsync("/api/v1/fx-rates", Rate("EUR", "USD", 1.1m, "2026-09-01"))).StatusCode); // back-dated too far
+        var future = await (await PayApi.Ok(ops.PostJsonAsync("/api/v1/fx-rates", Rate("JPY", "USD", 0.00661m, "2026-12-01")))).ReadJsonAsync<PayApi.IdResponse>();
 
         var rates = await (await finance.GetAsync("/api/v1/fx-rates")).ReadJsonAsync<FxRatesDto>();
         var inEffect = rates.History.Items.Single(r => r.BaseCurrency == "EUR");
@@ -159,11 +163,11 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
         Assert.True(rates.History.Items.Single(r => r.BaseCurrency == "JPY") is { InEffect: false, Removable: true });
         Assert.Equal(FxQuote.SourceOrganization, rates.InUse.Single(q => q.BaseCurrency == "EUR").Source);
 
-        Assert.Equal("rate_in_effect", await (await finance.DeleteAsync($"/api/v1/fx-rates/{inEffect.Id}")).ProblemCodeAsync());
+        Assert.Equal("rate_in_effect", await (await ops.DeleteAsync($"/api/v1/fx-rates/{inEffect.Id}")).ProblemCodeAsync());
         Assert.Equal(HttpStatusCode.Forbidden, (await hr.DeleteAsync($"/api/v1/fx-rates/{future.Id}")).StatusCode);
-        Assert.Equal(HttpStatusCode.NoContent, (await finance.DeleteAsync($"/api/v1/fx-rates/{future.Id}")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await finance.DeleteAsync($"/api/v1/fx-rates/{future.Id}")).StatusCode);
-        var intruder = await _host.ClientForAsync((await _host.CreateOrgAsync()).Owner);
+        Assert.Equal(HttpStatusCode.NoContent, (await ops.DeleteAsync($"/api/v1/fx-rates/{future.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await ops.DeleteAsync($"/api/v1/fx-rates/{future.Id}")).StatusCode);
+        var intruder = await _host.ClientForAsync((await _host.CreateOrgAsync()).Operator); // an operator, but seated in another organization
         Assert.Equal(HttpStatusCode.NotFound, (await intruder.DeleteAsync($"/api/v1/fx-rates/{inEffect.Id}")).StatusCode);
     }
 
@@ -173,6 +177,7 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
         var org = await _host.CreateOrgAsync("JPY");
         await _host.AddWorkerAsync(org);
         var finance = await _host.ClientForAsync(org.Finance);
+        var ops = await _host.ClientForAsync(org.Operator); // Waypoint operations: records payments, credits, FX
 
         var approval = await PayApi.ApprovedRunAsync(finance, await _host.ClientForAsync(org.Admin));
 
@@ -185,7 +190,7 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
         Assert.Equal(1_090_167m, invoice.Total.Amount);
         Assert.DoesNotContain(".", (await finance.GetPageAsync($"/billing/invoices/{invoice.Id}")).QuerySelector("tfoot")!.TextContent);
         // A yen payment with decimals is not a yen amount.
-        Assert.Equal(HttpStatusCode.BadRequest, (await finance.PostJsonAsync($"/api/v1/invoices/{invoice.Id}/payments", new { amount = 1000.5m, receivedOn = "2026-11-16", reference = "X" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await ops.PostJsonAsync($"/api/v1/invoices/{invoice.Id}/payments", new { amount = 1000.5m, receivedOn = "2026-11-16", reference = "X" })).StatusCode);
     }
 
     [Fact]
@@ -195,6 +200,7 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
         await _host.AddWorkerAsync(org);
         var contractor = await _host.AddWorkerAsync(org, WorkerType.Contractor, "ES", 4_800m, "EUR", PayBasis.Monthly);
         var finance = await _host.ClientForAsync(org.Finance);
+        var ops = await _host.ClientForAsync(org.Operator); // Waypoint operations: records payments, credits, FX
         var admin = await _host.ClientForAsync(org.Admin);
         var contractorClient = await _host.ClientForAsync(contractor.Login!);
 
@@ -207,7 +213,7 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
             return id;
         }
 
-        Assert.Equal(HttpStatusCode.Conflict, (await finance.PostAsync("/api/v1/invoices/contractor-billing")).StatusCode); // nothing to bill yet
+        Assert.Equal(HttpStatusCode.Conflict, (await ops.PostAsync("/api/v1/invoices/contractor-billing")).StatusCode); // nothing to bill yet
         var first = await PaidInvoiceAsync("C-1", 4_800m);
         var approved = await contractorClient.SubmitContractorInvoiceAsync("C-0", 1m, 100m); // submitted only: never billed
 
@@ -224,24 +230,25 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
         var second = await PaidInvoiceAsync("C-2", 600m);
         var overview = await (await finance.GetAsync("/api/v1/invoices")).ReadJsonAsync<BillingOverviewDto>();
         Assert.Equal(1, overview.UnbilledContractorInvoices);
-        var draftId = (await (await PayApi.Ok(finance.PostAsync("/api/v1/invoices/contractor-billing"))).ReadJsonAsync<PayApi.IdResponse>()).Id;
+        var draftId = (await (await PayApi.Ok(ops.PostAsync("/api/v1/invoices/contractor-billing"))).ReadJsonAsync<PayApi.IdResponse>()).Id;
         var draft = await finance.GetInvoiceAsync(draftId);
         Assert.Equal((ClientInvoiceDisplayStatus.Draft, (string?)null), (draft.Status, draft.Number));
         Assert.Equal(ClientInvoiceLineKind.ContractorPassThrough, Assert.Single(draft.Lines).Kind);
         Assert.Equal(648.00m, draft.Total.Amount); // 600 × 1.08, no fee
         Assert.True(draft.Outstanding.IsZero); // a draft is not owed
-        Assert.Equal(HttpStatusCode.Conflict, (await finance.PostAsync("/api/v1/invoices/contractor-billing")).StatusCode); // already on the draft
+        Assert.Equal(HttpStatusCode.Conflict, (await ops.PostAsync("/api/v1/invoices/contractor-billing")).StatusCode); // already on the draft
 
         // Deleting the draft puts the payment back in the queue; a new draft can be issued and gets the next number.
-        Assert.Equal(HttpStatusCode.NoContent, (await finance.DeleteAsync($"/api/v1/invoices/{draftId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await ops.DeleteAsync($"/api/v1/invoices/{draftId}")).StatusCode);
         Assert.False((await finance.GetContractorInvoiceAsync(second)).BilledToClient);
         Assert.Equal(HttpStatusCode.NotFound, (await finance.GetAsync($"/api/v1/invoices/{draftId}")).StatusCode);
-        var newDraft = (await (await PayApi.Ok(finance.PostAsync("/api/v1/invoices/contractor-billing"))).ReadJsonAsync<PayApi.IdResponse>()).Id;
-        await PayApi.Ok(finance.PostAsync($"/api/v1/invoices/{newDraft}/issue"));
+        var newDraft = (await (await PayApi.Ok(ops.PostAsync("/api/v1/invoices/contractor-billing"))).ReadJsonAsync<PayApi.IdResponse>()).Id;
+        await PayApi.Ok(ops.PostAsync($"/api/v1/invoices/{newDraft}/issue"));
         var issued = await finance.GetInvoiceAsync(newDraft);
         Assert.Equal(("INV-0002", ClientInvoiceDisplayStatus.Issued, new DateOnly(2026, 11, 30)), (issued.Number, issued.Status, issued.DueDate!.Value));
-        Assert.Equal(HttpStatusCode.Conflict, (await finance.PostAsync($"/api/v1/invoices/{newDraft}/issue")).StatusCode);
-        Assert.Equal("invoice_issued", await (await finance.DeleteAsync($"/api/v1/invoices/{newDraft}")).ProblemCodeAsync()); // issued documents are never deleted
+        Assert.Equal(HttpStatusCode.Conflict, (await ops.PostAsync($"/api/v1/invoices/{newDraft}/issue")).StatusCode);
+        Assert.Equal("invoice_issued", await (await ops.DeleteAsync($"/api/v1/invoices/{newDraft}")).ProblemCodeAsync()); // issued documents are never deleted, not even by Waypoint
+        Assert.Equal("forbidden", await (await finance.DeleteAsync($"/api/v1/invoices/{newDraft}")).ProblemCodeAsync()); // and the client cannot touch Waypoint's invoices at all
     }
 
     [Fact]
@@ -250,32 +257,33 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
         var org = await _host.CreateOrgAsync();
         await _host.AddWorkerAsync(org);
         var finance = await _host.ClientForAsync(org.Finance);
+        var ops = await _host.ClientForAsync(org.Operator); // Waypoint operations: records payments, credits, FX
         var approval = await PayApi.ApprovedRunAsync(finance, await _host.ClientForAsync(org.Admin));
         var url = $"/api/v1/invoices/{approval.ClientInvoiceId}/payments";
         object Payment(decimal amount, string reference, string date = "2026-11-16") => new { amount, receivedOn = date, reference };
 
         Assert.Equal(HttpStatusCode.Forbidden, (await (await _host.ClientForAsync(org.Hr)).PostJsonAsync(url, Payment(1m, "HR"))).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await finance.PostJsonAsync(url, Payment(7_195.11m, "TOO-MUCH"))).StatusCode); // total is 7,195.10
-        Assert.Equal(HttpStatusCode.BadRequest, (await finance.PostJsonAsync(url, Payment(100m, "FUTURE", "2026-11-17"))).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await finance.PostJsonAsync(url, Payment(100m, "TOO-EARLY", "2026-11-01"))).StatusCode); // before the invoice existed
-        Assert.Equal(HttpStatusCode.BadRequest, (await finance.PostJsonAsync(url, Payment(100.001m, "SUBCENT"))).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await finance.PostJsonAsync(url, new { amount = 100m, receivedOn = "2026-11-16", reference = "" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await ops.PostJsonAsync(url, Payment(7_195.11m, "TOO-MUCH"))).StatusCode); // total is 7,195.10
+        Assert.Equal(HttpStatusCode.BadRequest, (await ops.PostJsonAsync(url, Payment(100m, "FUTURE", "2026-11-17"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await ops.PostJsonAsync(url, Payment(100m, "TOO-EARLY", "2026-11-01"))).StatusCode); // before the invoice existed
+        Assert.Equal(HttpStatusCode.BadRequest, (await ops.PostJsonAsync(url, Payment(100.001m, "SUBCENT"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await ops.PostJsonAsync(url, new { amount = 100m, receivedOn = "2026-11-16", reference = "" })).StatusCode);
 
-        await PayApi.Ok(finance.PostJsonAsync(url, Payment(5_000m, "WIRE-1")));
-        Assert.Equal(HttpStatusCode.Conflict, (await finance.PostJsonAsync(url, Payment(5_000m, "WIRE-1"))).StatusCode); // the same transfer typed in twice
+        await PayApi.Ok(ops.PostJsonAsync(url, Payment(5_000m, "WIRE-1")));
+        Assert.Equal(HttpStatusCode.Conflict, (await ops.PostJsonAsync(url, Payment(5_000m, "WIRE-1"))).StatusCode); // the same transfer typed in twice
         // … or posted twice at the same moment: the unique index lets one through.
-        var burst = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => finance.PostJsonAsync(url, Payment(1_000m, "WIRE-2"))));
+        var burst = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => ops.PostJsonAsync(url, Payment(1_000m, "WIRE-2"))));
         Assert.Single(burst, r => r.StatusCode == HttpStatusCode.NoContent);
         Assert.All(burst.Where(r => r.StatusCode != HttpStatusCode.NoContent), r => Assert.Equal(HttpStatusCode.Conflict, r.StatusCode));
 
         var partial = await finance.GetInvoiceAsync(approval.ClientInvoiceId);
         Assert.Equal((ClientInvoiceDisplayStatus.Issued, 6_000.00m, 1_195.10m), (partial.Status, partial.AmountPaid.Amount, partial.Outstanding.Amount));
 
-        await PayApi.Ok(finance.PostJsonAsync(url, Payment(1_195.10m, "WIRE-3")));
+        await PayApi.Ok(ops.PostJsonAsync(url, Payment(1_195.10m, "WIRE-3")));
         var paid = await finance.GetInvoiceAsync(approval.ClientInvoiceId);
         Assert.Equal((ClientInvoiceDisplayStatus.Paid, 3), (paid.Status, paid.Payments.Count));
-        Assert.Equal("invalid_transition", await (await finance.PostJsonAsync(url, Payment(1m, "WIRE-4"))).ProblemCodeAsync());
-        Assert.Equal(HttpStatusCode.Conflict, (await finance.PostJsonAsync($"/api/v1/invoices/{approval.ClientInvoiceId}/credit-notes", new { reason = "Too late" })).StatusCode); // a settled invoice is not credited
+        Assert.Equal("invalid_transition", await (await ops.PostJsonAsync(url, Payment(1m, "WIRE-4"))).ProblemCodeAsync());
+        Assert.Equal(HttpStatusCode.Conflict, (await ops.PostJsonAsync($"/api/v1/invoices/{approval.ClientInvoiceId}/credit-notes", new { reason = "Too late" })).StatusCode); // a settled invoice is not credited
     }
 
     [Fact]
@@ -285,6 +293,7 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
         await _host.AddWorkerAsync(org);
         var contractor = await _host.AddWorkerAsync(org, WorkerType.Contractor, "ES", 4_800m, "EUR", PayBasis.Monthly);
         var finance = await _host.ClientForAsync(org.Finance);
+        var ops = await _host.ClientForAsync(org.Operator); // Waypoint operations: records payments, credits, FX
         var contractorInvoice = await (await _host.ClientForAsync(contractor.Login!)).SubmitContractorInvoiceAsync("C-1", 1m, 4_800m);
         await PayApi.Ok(finance.PostAsync($"/api/v1/contractor-invoices/{contractorInvoice}/approve"));
         await PayApi.Ok(finance.PostAsync($"/api/v1/contractor-invoices/{contractorInvoice}/pay"));
@@ -293,12 +302,12 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
         var url = $"/api/v1/invoices/{approval.ClientInvoiceId}/credit-notes";
         var total = (await finance.GetInvoiceAsync(approval.ClientInvoiceId)).Total.Amount;
 
-        Assert.Equal(HttpStatusCode.BadRequest, (await finance.PostJsonAsync(url, new { amount = 100m, reason = "" })).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await finance.PostJsonAsync(url, new { amount = total + 0.01m, reason = "Too much" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await ops.PostJsonAsync(url, new { amount = 100m, reason = "" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await ops.PostJsonAsync(url, new { amount = total + 0.01m, reason = "Too much" })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await (await _host.ClientForAsync(org.Hr)).PostJsonAsync(url, new { amount = 1m, reason = "x" })).StatusCode);
 
         // Partial credit: the invoice stays open for the rest.
-        var partialId = (await (await PayApi.Ok(finance.PostJsonAsync(url, new { amount = 599m, reason = "Management fee waived this month" }))).ReadJsonAsync<PayApi.IdResponse>()).Id;
+        var partialId = (await (await PayApi.Ok(ops.PostJsonAsync(url, new { amount = 599m, reason = "Management fee waived this month" }))).ReadJsonAsync<PayApi.IdResponse>()).Id;
         var note = await finance.GetInvoiceAsync(partialId);
         Assert.Equal((ClientInvoiceKind.CreditNote, "CN-0001", 599.00m), (note.Kind, note.Number, note.Total.Amount));
         Assert.Equal(approval.InvoiceNumber, note.CreditedInvoice!.Number);
@@ -309,12 +318,12 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
 
         // Crediting everything that is left (amount omitted) voids the invoice and frees the contractor payment to be billed again.
         Assert.True((await finance.GetContractorInvoiceAsync(contractorInvoice)).BilledToClient);
-        await PayApi.Ok(finance.PostJsonAsync(url, new { reason = "Issued to the wrong legal entity" }));
+        await PayApi.Ok(ops.PostJsonAsync(url, new { reason = "Issued to the wrong legal entity" }));
         var voided = await finance.GetInvoiceAsync(approval.ClientInvoiceId);
         Assert.Equal((ClientInvoiceDisplayStatus.Void, 0m, 2), (voided.Status, voided.Outstanding.Amount, voided.CreditNotes.Count));
         Assert.Equal("CN-0002", voided.CreditNotes[1].Number);
         Assert.False((await finance.GetContractorInvoiceAsync(contractorInvoice)).BilledToClient);
-        Assert.Equal(HttpStatusCode.Conflict, (await finance.PostJsonAsync(url, new { reason = "Again" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await ops.PostJsonAsync(url, new { reason = "Again" })).StatusCode);
         // The run it funded can no longer be paid out through the normal path.
         Assert.Contains("voided", await (await finance.PostAsync($"/api/v1/payroll-runs/{approval.RunId}/pay")).Content.ReadAsStringAsync());
     }
@@ -325,6 +334,7 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
         var org = await _host.CreateOrgAsync();
         await _host.AddWorkerAsync(org);
         var finance = await _host.ClientForAsync(org.Finance);
+        var ops = await _host.ClientForAsync(org.Operator); // Waypoint operations: records payments, credits, FX
         var approval = await PayApi.ApprovedRunAsync(finance, await _host.ClientForAsync(org.Admin));
 
         // Sign in again after moving the clock: two weeks later the earlier session cookie has expired.
@@ -347,7 +357,7 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
         Assert.Equal((7_195.10m, 1), (dayAfter.Overdue.Overdue.Amount, dayAfter.Overdue.OverdueCount));
 
         // Overdue is not a dead end: paying it settles it.
-        await PayApi.Ok(finance.PostJsonAsync($"/api/v1/invoices/{approval.ClientInvoiceId}/payments", new { amount = 7_195.10m, receivedOn = "2026-12-01", reference = "LATE-1" }));
+        await PayApi.Ok((await _host.ClientForAsync(org.Operator)).PostJsonAsync($"/api/v1/invoices/{approval.ClientInvoiceId}/payments", new { amount = 7_195.10m, receivedOn = "2026-12-01", reference = "LATE-1" }));
         Assert.Equal(ClientInvoiceDisplayStatus.Paid, (await ReadAsync()).Status);
     }
 
@@ -358,47 +368,48 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
         await _host.AddWorkerAsync(org);
         var contractor = await _host.AddWorkerAsync(org, WorkerType.Contractor, "ES", 4_800m, "EUR", PayBasis.Monthly);
         var finance = await _host.ClientForAsync(org.Finance);
+        var ops = await _host.ClientForAsync(org.Operator); // Waypoint operations: records payments, credits, FX
         var contractorInvoice = await (await _host.ClientForAsync(contractor.Login!)).SubmitContractorInvoiceAsync("C-1", 1m, 4_800m);
         await PayApi.Ok(finance.PostAsync($"/api/v1/contractor-invoices/{contractorInvoice}/approve"));
         await PayApi.Ok(finance.PostAsync($"/api/v1/contractor-invoices/{contractorInvoice}/pay"));
         await _host.DispatchOutboxAsync();
 
         // Empty state, then draft → issue through the pages.
-        var empty = await finance.GetPageAsync("/billing");
+        var empty = await ops.GetPageAsync("/billing");
         Assert.Contains("No invoices yet", empty.Text());
         Assert.Contains("1 paid contractor invoice(s) have not been passed through yet", empty.Text());
-        var draftUrl = await finance.PostFormExpectingRedirectAsync("/billing", "draft-contractor-billing", []);
-        var draft = await finance.GetPageAsync(draftUrl);
+        var draftUrl = await ops.PostFormExpectingRedirectAsync("/billing", "draft-contractor-billing", []);
+        var draft = await ops.GetPageAsync(draftUrl);
         Assert.Contains("Draft invoice", draft.Text());
         Assert.Contains("4,800.00 EUR at 1.08 (reference rate", draft.Text());
         Assert.Null(draft.QuerySelector("input[name='_handler'][value='record-payment']")); // a draft cannot be paid
-        await finance.PostFormExpectingRedirectAsync(draftUrl, "issue", []);
-        var issued = await finance.GetPageAsync(draftUrl);
+        await ops.PostFormExpectingRedirectAsync(draftUrl, "issue", []);
+        var issued = await ops.GetPageAsync(draftUrl);
         Assert.Contains("Issued as INV-0001.", issued.Text());
         Assert.Contains("Invoice INV-0001", issued.QuerySelector("h1")!.TextContent);
 
         // Record a payment: validation errors re-render; a valid partial payment redirects.
-        var invalid = await finance.PostFormAsync(draftUrl, "record-payment", new() { ["Payment.Amount"] = "abc", ["Payment.ReceivedOn"] = "2026-11-16", ["Payment.Reference"] = "" });
+        var invalid = await ops.PostFormAsync(draftUrl, "record-payment", new() { ["Payment.Amount"] = "abc", ["Payment.ReceivedOn"] = "2026-11-16", ["Payment.Reference"] = "" });
         Assert.Equal(2, (await invalid.ReadPageAsync()).QuerySelectorAll(".field-error").Length);
-        await finance.PostFormExpectingRedirectAsync(draftUrl, "record-payment", new() { ["Payment.Amount"] = "1,000.00", ["Payment.ReceivedOn"] = "2026-11-16", ["Payment.Reference"] = "WIRE-1" });
-        var duplicate = await finance.PostFormAsync(draftUrl, "record-payment", new() { ["Payment.Amount"] = "10", ["Payment.ReceivedOn"] = "2026-11-16", ["Payment.Reference"] = "WIRE-1" });
+        await ops.PostFormExpectingRedirectAsync(draftUrl, "record-payment", new() { ["Payment.Amount"] = "1,000.00", ["Payment.ReceivedOn"] = "2026-11-16", ["Payment.Reference"] = "WIRE-1" });
+        var duplicate = await ops.PostFormAsync(draftUrl, "record-payment", new() { ["Payment.Amount"] = "10", ["Payment.ReceivedOn"] = "2026-11-16", ["Payment.Reference"] = "WIRE-1" });
         Assert.Contains("already recorded", (await duplicate.ReadPageAsync()).QuerySelector(".alert-danger")!.TextContent);
 
         // Credit the rest through the page: lands on the credit note; the invoice is settled (paid 1,000 + credited the rest).
-        var unreadable = await finance.PostFormAsync(draftUrl, "credit-note", new() { ["Credit.Amount"] = "all of it", ["Credit.Reason"] = "Goodwill" });
+        var unreadable = await ops.PostFormAsync(draftUrl, "credit-note", new() { ["Credit.Amount"] = "all of it", ["Credit.Reason"] = "Goodwill" });
         Assert.Contains("Enter the amount to credit.", (await unreadable.ReadPageAsync()).Text()); // not silently "credit everything"
-        var outstanding = (await finance.GetPageAsync(draftUrl)).QuerySelector("#creditAmount")!.GetAttribute("value")!;
+        var outstanding = (await ops.GetPageAsync(draftUrl)).QuerySelector("#creditAmount")!.GetAttribute("value")!;
         Assert.Equal("4233.00", outstanding); // 5,184.00 + 49.00 − 1,000.00, pre-filled without thousands separators
-        var noteUrl = await finance.PostFormExpectingRedirectAsync(draftUrl, "credit-note", new() { ["Credit.Amount"] = outstanding, ["Credit.Reason"] = "Goodwill" });
-        Assert.Contains("Credit note CN-0001", (await finance.GetPageAsync(noteUrl)).QuerySelector("h1")!.TextContent);
-        var settled = await finance.GetPageAsync(draftUrl);
+        var noteUrl = await ops.PostFormExpectingRedirectAsync(draftUrl, "credit-note", new() { ["Credit.Amount"] = outstanding, ["Credit.Reason"] = "Goodwill" });
+        Assert.Contains("Credit note CN-0001", (await ops.GetPageAsync(noteUrl)).QuerySelector("h1")!.TextContent);
+        var settled = await ops.GetPageAsync(draftUrl);
         Assert.Contains("Paid", settled.QuerySelector(".page-actions .badge")!.TextContent);
         Assert.Null(settled.QuerySelector("input[name='_handler'][value='credit-note']"));
 
         // The list, its filters, and who may not see it.
-        var list = await finance.GetPageAsync("/billing?status=paid");
+        var list = await ops.GetPageAsync("/billing?status=paid");
         Assert.Contains("INV-0001", list.Text());
-        Assert.DoesNotContain("CN-0001", (await finance.GetPageAsync("/billing?status=draft")).Text());
+        Assert.DoesNotContain("CN-0001", (await ops.GetPageAsync("/billing?status=draft")).Text());
         Assert.StartsWith("/forbidden", (await (await _host.ClientForAsync(org.Hr)).GetAsync("/billing")).RedirectPath());
         Assert.StartsWith("/forbidden", (await (await _host.ClientForAsync(org.Manager)).GetAsync($"/billing/invoices/{draftUrl.Split('/')[^1]}")).RedirectPath());
     }
@@ -409,24 +420,25 @@ public sealed class FxAndBillingTests(WaypointFactory factory)
         var org = await _host.CreateOrgAsync();
         await _host.AddWorkerAsync(org, country: "JP", amount: 9_200_000m);
         var finance = await _host.ClientForAsync(org.Finance);
+        var ops = await _host.ClientForAsync(org.Operator); // Waypoint operations: records payments, credits, FX
 
-        var page = await finance.GetPageAsync("/billing/fx-rates");
+        var page = await ops.GetPageAsync("/billing/fx-rates");
         Assert.Contains("Waypoint reference rate", page.Text());
         Assert.Contains("No rates entered yet", page.Text());
 
-        var invalid = await finance.PostFormAsync("/billing/fx-rates", "add-rate", new() { ["Input.BaseCurrency"] = "JPY", ["Input.QuoteCurrency"] = "JPY", ["Input.Rate"] = "zero", ["Input.EffectiveFrom"] = "2026-11-16" });
+        var invalid = await ops.PostFormAsync("/billing/fx-rates", "add-rate", new() { ["Input.BaseCurrency"] = "JPY", ["Input.QuoteCurrency"] = "JPY", ["Input.Rate"] = "zero", ["Input.EffectiveFrom"] = "2026-11-16" });
         Assert.Equal(2, (await invalid.ReadPageAsync()).QuerySelectorAll(".field-error").Length);
-        await finance.PostFormExpectingRedirectAsync("/billing/fx-rates", "add-rate", new() { ["Input.BaseCurrency"] = "JPY", ["Input.QuoteCurrency"] = "USD", ["Input.Rate"] = "0.00661", ["Input.EffectiveFrom"] = "2026-11-16", ["Input.Note"] = "Bank fixing" });
-        await finance.PostFormExpectingRedirectAsync("/billing/fx-rates", "add-rate", new() { ["Input.BaseCurrency"] = "JPY", ["Input.QuoteCurrency"] = "USD", ["Input.Rate"] = "0.0067", ["Input.EffectiveFrom"] = "2026-12-01" });
+        await ops.PostFormExpectingRedirectAsync("/billing/fx-rates", "add-rate", new() { ["Input.BaseCurrency"] = "JPY", ["Input.QuoteCurrency"] = "USD", ["Input.Rate"] = "0.00661", ["Input.EffectiveFrom"] = "2026-11-16", ["Input.Note"] = "Bank fixing" });
+        await ops.PostFormExpectingRedirectAsync("/billing/fx-rates", "add-rate", new() { ["Input.BaseCurrency"] = "JPY", ["Input.QuoteCurrency"] = "USD", ["Input.Rate"] = "0.0067", ["Input.EffectiveFrom"] = "2026-12-01" });
 
-        var after = await finance.GetPageAsync("/billing/fx-rates");
+        var after = await ops.GetPageAsync("/billing/fx-rates");
         Assert.Contains("Your rate", after.Text());
         Assert.Contains("0.00661", after.Text());
         Assert.Contains("Scheduled", after.Text());
         var remove = after.QuerySelector("input[name='_handler'][value^='remove-']")!.GetAttribute("value")!; // only the scheduled rate has a button
         Assert.Single(after.QuerySelectorAll("input[name='_handler'][value^='remove-']"));
-        await finance.PostFormExpectingRedirectAsync("/billing/fx-rates", remove, []);
-        Assert.DoesNotContain("Scheduled", (await finance.GetPageAsync("/billing/fx-rates")).Text());
+        await ops.PostFormExpectingRedirectAsync("/billing/fx-rates", remove, []);
+        Assert.DoesNotContain("Scheduled", (await ops.GetPageAsync("/billing/fx-rates")).Text());
 
         // Read-only for people who may look but not manage.
         var hr = await (await _host.ClientForAsync(org.Hr)).GetAsync("/billing/fx-rates");

@@ -213,7 +213,7 @@ public sealed class SubmitContractorInvoice(IAppDb db, ICurrentUser currentUser,
 
         if (attachment is not null)
         {
-            validator.Must(Domain.Platform.StoredFile.AllowedContentTypes.Contains(attachment.ContentType), "attachment", "Attach a PDF, PNG or JPEG file.");
+            validator.Must(Domain.Platform.StoredFile.UploadableDocumentTypes.Contains(attachment.ContentType), "attachment", "Attach a PDF, PNG or JPEG file.");
         }
 
         validator.ThrowIfInvalid();

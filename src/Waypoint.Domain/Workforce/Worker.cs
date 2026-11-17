@@ -218,7 +218,12 @@ public sealed class Worker : TenantEntity
         Raise(new WorkerEnded(Id, EndDate!.Value));
     }
 
-    public void LinkUser(Guid userId) => UserId = userId;
+    /// <summary>Links the worker's portal login. Once linked, the link can never be moved to a different login.</summary>
+    public void LinkUser(Guid userId)
+    {
+        Guard.Against(UserId is { } existing && existing != userId, "worker_already_linked", "This worker already has a Waypoint login.");
+        UserId = userId;
+    }
 
     /// <summary>
     /// Self-service personal details. <paramref name="today"/> is an input (rule 6) and is only used to sanity-check the birth date.

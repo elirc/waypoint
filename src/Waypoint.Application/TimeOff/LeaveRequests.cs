@@ -522,6 +522,11 @@ public sealed class ManageLeavePolicies(IAppDb db, ICurrentUser currentUser, Lea
             .Required(command.Reason, "reason", "Reason", 300)
             .ThrowIfInvalid();
         var worker = await db.Set<Worker>().FirstOrDefaultAsync(w => w.Id == command.WorkerId, ct) ?? throw new NotFoundException("Worker");
+        if (currentUser.WorkerId == worker.Id)
+        {
+            throw new ForbiddenException("You cannot adjust your own leave balance. Ask another HR manager or an admin.");
+        }
+
         if (worker.Type != WorkerType.EorEmployee)
         {
             throw new ConflictException("Only employees have leave balances.");

@@ -207,7 +207,7 @@ public sealed class OperationsConsoleTests(WaypointFactory factory)
     public async Task Platform_admin_sees_organizations_with_headcount_and_retries_a_dead_letter_which_is_audited_in_the_tenant()
     {
         var (adminUser, adminOrgId, adminOrgName) = await factory.CreatePlatformAdminAsync();
-        var adminOrg = new TestOrg(adminOrgId, adminOrgName, adminUser, adminUser, adminUser, adminUser, adminUser);
+        var adminOrg = new TestOrg(adminOrgId, adminOrgName, adminUser, adminUser, adminUser, adminUser, adminUser, adminUser);
         await factory.AddWorkerAsync(adminOrg, withLogin: false);
         await factory.AddWorkerAsync(adminOrg, withLogin: false, status: WorkerStatus.Draft);
         var customer = await factory.CreateOrgAsync();

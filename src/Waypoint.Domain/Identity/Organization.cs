@@ -144,6 +144,9 @@ public sealed class Membership : Entity
         SecurityStamp = NewStamp();
     }
 
+    /// <summary>Invalidates every session issued for this membership (sessions re-check the stamp every 30 seconds).</summary>
+    public void RotateSecurityStamp() => SecurityStamp = NewStamp();
+
     public void LinkWorker(Guid? workerId)
     {
         WorkerId = workerId;

@@ -28,8 +28,9 @@ public sealed class PayrollPayoutTests(WaypointFactory factory)
         }
 
         var finance = await _host.ClientForAsync(org.Finance);
+        var ops = await _host.ClientForAsync(org.Operator); // Waypoint operations: records payments, credits, FX
         var approval = await PayApi.ApprovedRunAsync(finance, await _host.ClientForAsync(org.Admin));
-        await finance.FundAsync(approval.ClientInvoiceId);
+        await ops.FundAsync(approval.ClientInvoiceId);
         return (org, finance, approval.RunId, people.ToArray());
     }
 
@@ -164,11 +165,12 @@ public sealed class PayrollPayoutTests(WaypointFactory factory)
         var org = await _host.CreateOrgAsync();
         await _host.AddWorkerAsync(org);
         var finance = await _host.ClientForAsync(org.Finance);
+        var ops = await _host.ClientForAsync(org.Operator); // Waypoint operations: records payments, credits, FX
         var approval = await PayApi.ApprovedRunAsync(finance, await _host.ClientForAsync(org.Admin));
         var invoice = await finance.GetInvoiceAsync(approval.ClientInvoiceId);
 
         var unfunded = await finance.PostAsync($"/api/v1/payroll-runs/{approval.RunId}/pay");
-        await PayApi.Ok(finance.PostJsonAsync($"/api/v1/invoices/{invoice.Id}/payments", new { amount = invoice.Total.Amount - 100m, receivedOn = "2026-11-16", reference = "PART-1" }));
+        await PayApi.Ok(ops.PostJsonAsync($"/api/v1/invoices/{invoice.Id}/payments", new { amount = invoice.Total.Amount - 100m, receivedOn = "2026-11-16", reference = "PART-1" }));
         var partlyFunded = await finance.PostAsync($"/api/v1/payroll-runs/{approval.RunId}/pay");
 
         Assert.Equal(HttpStatusCode.Conflict, unfunded.StatusCode);
@@ -353,6 +355,7 @@ public sealed class PayrollPageTests(WaypointFactory factory)
         var org = await _host.CreateOrgAsync();
         var worker = await _host.AddWorkerAsync(org);
         var finance = await _host.ClientForAsync(org.Finance);
+        var ops = await _host.ClientForAsync(org.Operator); // Waypoint operations: records the client's payment
         var admin = await _host.ClientForAsync(org.Admin);
 
         // /payroll lists the upcoming month with a "Start run" button per country.
@@ -400,11 +403,11 @@ public sealed class PayrollPageTests(WaypointFactory factory)
         Assert.Null(approved.QuerySelector("input[name='_handler'][value='pay']")); // no pay button until funded
         Assert.Null(approved.QuerySelector("input[name='_handler'][value='add-adjustment']"));
 
-        // Fund through the invoice page, then pay through the run page.
+        // Waypoint operations records the client's payment on the invoice page; then finance pays through the run page.
         var invoiceUrl = approved.QuerySelector("a[href^='/billing/invoices/']")!.GetAttribute("href")!;
-        var invoicePage = await finance.GetPageAsync(invoiceUrl);
+        var invoicePage = await ops.GetPageAsync(invoiceUrl);
         var outstanding = invoicePage.QuerySelector("#amount")!.GetAttribute("value")!;
-        await finance.PostFormExpectingRedirectAsync(invoiceUrl, "record-payment", new() { ["Payment.Amount"] = outstanding, ["Payment.ReceivedOn"] = "2026-11-16", ["Payment.Reference"] = "WIRE-9" });
+        await ops.PostFormExpectingRedirectAsync(invoiceUrl, "record-payment", new() { ["Payment.Amount"] = outstanding, ["Payment.ReceivedOn"] = "2026-11-16", ["Payment.Reference"] = "WIRE-9" });
         await finance.PostFormExpectingRedirectAsync(runUrl, "pay", []);
         Assert.Contains("payment(s) are being processed", (await finance.GetPageAsync(runUrl)).Text());
         await _host.DispatchOutboxAsync();
@@ -419,6 +422,7 @@ public sealed class PayrollPageTests(WaypointFactory factory)
         var org = await _host.CreateOrgAsync();
         await _host.AddWorkerAsync(org);
         var finance = await _host.ClientForAsync(org.Finance);
+        var ops = await _host.ClientForAsync(org.Operator); // Waypoint operations: records payments, credits, FX
         var admin = await _host.ClientForAsync(org.Admin);
         var runId = await finance.PendingRunAsync();
         var runUrl = $"/payroll/runs/{runId}";
@@ -436,7 +440,7 @@ public sealed class PayrollPageTests(WaypointFactory factory)
 
         await admin.PostFormExpectingRedirectAsync(runUrl, "approve", []); // the form now carries the current version
         var run = await finance.GetRunAsync(runId);
-        await finance.FundAsync(run.Invoice!.Id);
+        await ops.FundAsync(run.Invoice!.Id);
         _host.Ledger.Script(Payment.KeyFor(PaymentPurpose.Payslip, run.Payslips.Items.Single().Id), SimulatedOutcome.Decline);
         await finance.PostFormExpectingRedirectAsync(runUrl, "pay", []);
         await _host.DispatchOutboxAsync();

@@ -70,9 +70,25 @@ public sealed class InviteMember(IAppDb db, ICurrentUser currentUser, IAuditLog 
             .Must(command.Role != OrgRole.Worker || command.WorkerId is not null, "workerId", "Choose the worker to invite.");
         validator.ThrowIfInvalid();
 
-        if (command.WorkerId is { } workerId && !await db.Set<Worker>().AnyAsync(w => w.Id == workerId, ct))
+        if (command.WorkerId is { } workerId)
         {
-            throw new NotFoundException("Worker");
+            var worker = await db.Set<Worker>().FirstOrDefaultAsync(w => w.Id == workerId, ct) ?? throw new NotFoundException("Worker");
+
+            // A worker invitation creates the login that receives the worker's payslips and alone may change their bank
+            // details. It must go to the address on the worker's record, and only while the worker has no login yet;
+            // otherwise anyone with workers.manage could invite an address they control and become that worker
+            // (review finding F1, journal chapter 91).
+            if (!string.Equals(normalizedEmail, worker.Email, StringComparison.Ordinal))
+            {
+                throw new ValidationException(new Dictionary<string, string[]> { ["email"] = ["A worker can only be invited at the email address on their worker record."] });
+            }
+
+            var alreadyLinked = worker.UserId is not null
+                || await db.Set<Membership>().AnyAsync(m => m.OrganizationId == organizationId && m.WorkerId == workerId, ct);
+            if (alreadyLinked)
+            {
+                throw new ConflictException("This worker already has a Waypoint login.");
+            }
         }
 
         var alreadyMember = await (
