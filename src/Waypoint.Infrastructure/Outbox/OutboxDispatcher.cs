@@ -35,7 +35,7 @@ public sealed class OutboxDispatcher(IServiceScopeFactory scopeFactory, TimeProv
             var now = clock.GetUtcNow();
             due = await db.Set<OutboxMessage>()
                 .Where(m => m.ProcessedAt == null && m.Attempts < OutboxMessage.MaxAttempts && m.NextAttemptAt <= now)
-                .OrderBy(m => m.OccurredAt).ThenBy(m => m.Id)
+                .OrderBy(m => m.OccurredAt).ThenBy(m => m.Position).ThenBy(m => m.Id)
                 .Take(batchSize)
                 .Select(m => m.Id)
                 .ToListAsync(ct);
