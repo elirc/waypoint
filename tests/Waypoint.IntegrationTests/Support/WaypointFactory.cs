@@ -40,6 +40,7 @@ public sealed class WaypointFactory : WebApplicationFactory<Program>, IAsyncLife
             ["ConnectionStrings:Default"] = $"{PgServer};Database={_database};Include Error Detail=true",
             ["Database:MigrateOnStartup"] = "false",
             ["Outbox:Enabled"] = "false", // tests drive the dispatcher by hand: deterministic, no sleeps
+            ["People:Jobs:Enabled"] = "false", // likewise the People jobs: tests call RunPeopleJobs with the date they want
             ["RateLimits:AuthPerMinute"] = "1000000",
             ["Storage:RootPath"] = _storage,
         }));

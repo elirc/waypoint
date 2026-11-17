@@ -90,6 +90,12 @@ internal sealed class WorkerConfiguration : IEntityTypeConfiguration<Worker>
         builder.Property(w => w.JobTitle).HasMaxLength(120);
         builder.Property(w => w.Department).HasMaxLength(120);
         builder.Property(w => w.EndReason).HasMaxLength(500);
+        // Personal details (added by the People module): the database enforces the same limits as the domain.
+        builder.Property(w => w.Phone).HasMaxLength(40);
+        builder.Property(w => w.Nationality).HasMaxLength(80);
+        builder.Property(w => w.HomeAddress).HasMaxLength(500);
+        builder.Property(w => w.EmergencyContactName).HasMaxLength(120);
+        builder.Property(w => w.EmergencyContactPhone).HasMaxLength(40);
         builder.HasIndex(w => new { w.OrganizationId, w.Email }).IsUnique();
         builder.HasIndex(w => new { w.OrganizationId, w.Status });
         builder.HasOne<Organization>().WithMany().HasForeignKey(w => w.OrganizationId).OnDelete(DeleteBehavior.Restrict);
@@ -133,6 +139,7 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
         builder.ToTable("outbox_messages");
         builder.Ignore(m => m.IsDead);
         builder.Property(m => m.Id).ValueGeneratedNever();
+
         builder.Property(m => m.EventType).HasMaxLength(120);
         builder.Property(m => m.PayloadJson).HasColumnType("jsonb");
         builder.Property(m => m.LastError).HasMaxLength(2000);
