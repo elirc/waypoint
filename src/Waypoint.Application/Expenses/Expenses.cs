@@ -83,7 +83,7 @@ internal sealed class ClaimRow
     public Worker Worker { get; init; } = null!;
 }
 
-public sealed class ExpenseQueries(IAppDb db, ICurrentUser currentUser) : IUseCase
+public sealed class ExpenseQueries(IAppDb db, ICurrentUser currentUser, IFxRates fxRates, TimeProvider clock) : IUseCase
 {
     public async Task<MyExpensesDto> MineAsync(PageRequest page, CancellationToken ct)
     {
@@ -140,7 +140,9 @@ public sealed class ExpenseQueries(IAppDb db, ICurrentUser currentUser) : IUseCa
             ? await db.Set<StoredFile>().Where(f => f.Id == fileId).Select(f => f.FileName).FirstOrDefaultAsync(ct)
             : null;
         var payCurrency = worker.Compensation.Currency;
-        return new ExpenseClaimDetailDto(claim, payCurrency, IndicativeRates.Rate(claim.Amount.Currency, payCurrency), duplicates, limit, receiptName,
+        // The suggested rate is the one payroll would use (organization rate or shared reference), so approver and payroll agree.
+        var suggested = await fxRates.GetAsync(claim.Amount.Currency, payCurrency, DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime), ct);
+        return new ExpenseClaimDetailDto(claim, payCurrency, suggested.Rate, duplicates, limit, receiptName,
             canApprove && !isOwner && claim.Status == ExpenseClaimStatus.Submitted, isOwner);
     }
 }
@@ -249,7 +251,7 @@ public sealed record ApproveExpenseClaimCommand(Guid ClaimId, decimal? FxRate = 
 
 public sealed record RejectExpenseClaimCommand(Guid ClaimId, string Reason);
 
-public sealed class DecideExpenseClaim(IAppDb db, ICurrentUser currentUser, IAuditLog audit, INotifier notifier, TimeProvider clock) : IUseCase
+public sealed class DecideExpenseClaim(IAppDb db, ICurrentUser currentUser, IAuditLog audit, INotifier notifier, TimeProvider clock, IFxRates fxRates) : IUseCase
 {
     /// <summary>How far a confirmed rate may sit from the indicative one before we assume a typo or an inverted rate.</summary>
     public const decimal RateTolerance = 0.5m;
@@ -261,7 +263,7 @@ public sealed class DecideExpenseClaim(IAppDb db, ICurrentUser currentUser, IAud
         var rate = 1m;
         if (payCurrency != claim.Amount.Currency)
         {
-            var indicative = IndicativeRates.Rate(claim.Amount.Currency, payCurrency);
+            var indicative = (await fxRates.GetAsync(claim.Amount.Currency, payCurrency, clock.Today(), ct)).Rate;
             var validator = new Validator().Must(command.FxRate is > 0m, "fxRate", $"Enter the exchange rate: how many {payCurrency} for 1 {claim.Amount.Currency}.");
             if (command.FxRate is { } given and > 0m)
             {

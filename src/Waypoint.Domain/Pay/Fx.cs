@@ -69,31 +69,10 @@ public sealed record FxQuote(string BaseCurrency, string QuoteCurrency, decimal 
     }
 }
 
-/// <summary>
-/// Built-in fallback rates (units of USD per 1 unit of the currency) so a brand-new organization can be billed
-/// before anyone has entered a rate. ILLUSTRATIVE DATA, like the country catalogue: a real platform takes a daily
-/// feed from its banking partner and adds its FX margin. All arithmetic is <c>decimal</c>.
-/// </summary>
+/// <summary>Pay's view of the shared reference table (<see cref="ReferenceRates"/>), kept so existing Pay code reads unchanged.</summary>
 public static class ReferenceFxRates
 {
-    public static readonly DateOnly AsOf = new(2026, 1, 1);
+    public static DateOnly AsOf => ReferenceRates.AsOf;
 
-    private static readonly Dictionary<string, decimal> UsdPerUnit = new(StringComparer.Ordinal)
-    {
-        ["USD"] = 1m, ["EUR"] = 1.08m, ["GBP"] = 1.27m, ["CAD"] = 0.73m, ["AUD"] = 0.66m, ["SGD"] = 0.74m,
-        ["INR"] = 0.012m, ["PHP"] = 0.0175m, ["BRL"] = 0.18m, ["MXN"] = 0.055m, ["NGN"] = 0.00065m, ["ZAR"] = 0.054m,
-        ["PLN"] = 0.25m, ["CHF"] = 1.13m, ["SEK"] = 0.095m, ["AED"] = 0.2723m, ["JPY"] = 0.0066m, ["KRW"] = 0.00073m,
-        ["KWD"] = 3.25m,
-    };
-
-    /// <summary>The cross rate through USD, rounded to <see cref="FxRate.Scale"/> places. Null if either currency is unknown.</summary>
-    public static decimal? Find(string baseCurrency, string quoteCurrency)
-    {
-        if (!UsdPerUnit.TryGetValue(baseCurrency, out var from) || !UsdPerUnit.TryGetValue(quoteCurrency, out var to))
-        {
-            return null;
-        }
-
-        return baseCurrency == quoteCurrency ? 1m : decimal.Round(from / to, FxRate.Scale, MidpointRounding.AwayFromZero);
-    }
+    public static decimal? Find(string baseCurrency, string quoteCurrency) => ReferenceRates.Find(baseCurrency, quoteCurrency);
 }

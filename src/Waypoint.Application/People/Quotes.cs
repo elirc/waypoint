@@ -18,7 +18,7 @@ public sealed record CostQuoteDto(CostEstimate Estimate, string CountryName, Dat
 internal static class QuoteMath
 {
     /// <summary>Validates the query and prices it. Shared by "calculate" and "save" so a saved quote can never differ from what was on screen.</summary>
-    public static async Task<CostQuoteDto> BuildAsync(IAppDb db, ICurrentUser currentUser, CostQuery query, Validator validator, CancellationToken ct)
+    public static async Task<CostQuoteDto> BuildAsync(IAppDb db, ICurrentUser currentUser, IFxRates fxRates, TimeProvider clock, CostQuery query, Validator validator, CancellationToken ct)
     {
         var country = CountryCatalog.Find(query.CountryCode);
         validator
@@ -35,19 +35,21 @@ internal static class QuoteMath
 
         // A "custom rate" between a currency and itself is meaningless; ignore it rather than multiply by it.
         var custom = query.CustomFxRate is { } rate && billing != country!.Currency ? Math.Round(rate, 8, MidpointRounding.AwayFromZero) : (decimal?)null;
-        var fx = custom ?? ReferenceFx.Rate(country!.Currency, billing);
+        // The organization's own rate when finance has entered one (Billing → FX rates), else the shared reference table.
+        var standard = await fxRates.GetAsync(country!.Currency, billing, DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime), ct);
+        var fx = custom ?? standard.Rate;
         var estimate = EmploymentCostCalculator.Calculate(country!, query.AnnualGross!.Value, billing, fx, FeeSchedule.MonthlyFee(WorkerType.EorEmployee, billing));
-        return new CostQuoteDto(estimate, country!.Name, ReferenceFx.AsOf, custom is not null, country.Notes);
+        return new CostQuoteDto(estimate, country!.Name, standard.EffectiveFrom, custom is not null, country.Notes);
     }
 }
 
 /// <summary>Prices one employment without saving anything. Any staff member may run numbers; saving needs <c>workers.manage</c>.</summary>
-public sealed class CalculateCost(IAppDb db, ICurrentUser currentUser) : IUseCase
+public sealed class CalculateCost(IAppDb db, ICurrentUser currentUser, IFxRates fxRates, TimeProvider clock) : IUseCase
 {
     public Task<CostQuoteDto> Handle(CostQuery query, CancellationToken ct)
     {
         currentUser.Require(Permissions.WorkersRead);
-        return QuoteMath.BuildAsync(db, currentUser, query, new Validator(), ct);
+        return QuoteMath.BuildAsync(db, currentUser, fxRates, clock, query, new Validator(), ct);
     }
 }
 
@@ -68,13 +70,13 @@ public sealed record QuoteDto(
         q.Lines(), q.ConvertedWorkerId, q.CreatedByName, q.CreatedAt);
 }
 
-public sealed class SaveQuote(IAppDb db, ICurrentUser currentUser, IAuditLog audit) : IUseCase
+public sealed class SaveQuote(IAppDb db, ICurrentUser currentUser, IAuditLog audit, IFxRates fxRates, TimeProvider clock) : IUseCase
 {
     public async Task<QuoteDto> Handle(SaveQuoteCommand command, CancellationToken ct)
     {
         currentUser.Require(Permissions.WorkersManage);
         var validator = new Validator().Required(command.Label, "label", "Label", 120);
-        var priced = await QuoteMath.BuildAsync(db, currentUser, new CostQuery(command.CountryCode, command.AnnualGross, command.BillingCurrency, command.CustomFxRate), validator, ct);
+        var priced = await QuoteMath.BuildAsync(db, currentUser, fxRates, clock, new CostQuery(command.CountryCode, command.AnnualGross, command.BillingCurrency, command.CustomFxRate), validator, ct);
 
         var quote = Quote.Create(currentUser.OrganizationId, command.Label!, priced.Estimate, priced.FxAsOf, priced.FxIsCustom, currentUser.UserId, currentUser.DisplayName);
         db.Set<Quote>().Add(quote);

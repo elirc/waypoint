@@ -211,7 +211,7 @@ internal static class HireDraftReader
         await db.Set<HireDraft>().FirstOrDefaultAsync(d => d.Id == draftId, ct) ?? throw new NotFoundException("Hire draft");
 }
 
-public sealed class GetHireDraft(IAppDb db, ICurrentUser currentUser) : IUseCase
+public sealed class GetHireDraft(IAppDb db, ICurrentUser currentUser, IFxRates fxRates, TimeProvider clock) : IUseCase
 {
     public async Task<HireDraftDto> Handle(Guid draftId, CancellationToken ct)
     {
@@ -226,7 +226,8 @@ public sealed class GetHireDraft(IAppDb db, ICurrentUser currentUser) : IUseCase
         {
             var organizationId = currentUser.OrganizationId;
             var billing = await db.Set<Organization>().Where(o => o.Id == organizationId).Select(o => o.BillingCurrency).FirstAsync(ct);
-            estimate = EmploymentCostCalculator.Calculate(country, draft.CompensationAmount.Value, billing, ReferenceFx.Rate(country.Currency, billing), FeeSchedule.MonthlyFee(WorkerType.EorEmployee, billing));
+            var rate = await fxRates.GetAsync(country.Currency, billing, DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime), ct);
+            estimate = EmploymentCostCalculator.Calculate(country, draft.CompensationAmount.Value, billing, rate.Rate, FeeSchedule.MonthlyFee(WorkerType.EorEmployee, billing));
         }
 
         return HireDraftReader.Map(draft, managerName, estimate);

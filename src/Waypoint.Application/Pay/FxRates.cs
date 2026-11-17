@@ -12,8 +12,14 @@ namespace Waypoint.Application.Pay;
 /// otherwise the built-in reference rate. The caller STORES the returned quote on its document; nothing ever
 /// looks a rate up again for a document that exists.
 /// </summary>
-public sealed class FxRateLookup(IAppDb db) : IScoped
+public sealed class FxRateLookup(IAppDb db) : IFxRates, IScoped
 {
+    async Task<FxRateQuote> IFxRates.GetAsync(string from, string to, DateOnly on, CancellationToken ct)
+    {
+        var quote = await GetAsync(from, to, on, ct);
+        return new FxRateQuote(quote.BaseCurrency, quote.QuoteCurrency, quote.Rate, quote.EffectiveFrom, quote.Source);
+    }
+
     public async Task<FxQuote> GetAsync(string baseCurrency, string quoteCurrency, DateOnly on, CancellationToken ct)
     {
         if (baseCurrency == quoteCurrency)

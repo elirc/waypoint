@@ -69,31 +69,15 @@ public sealed class ExpenseLimit : TenantEntity
 }
 
 /// <summary>
-/// Rough exchange rates (US dollars per unit) used ONLY to screen a claim against a policy limit and to suggest a
-/// rate to the approver. They never move money: the rate that converts a reimbursement is the one the approver
-/// confirms, and it is stored on the claim. ILLUSTRATIVE figures.
+/// Rates used ONLY to screen a claim against a policy limit: a view of the shared <see cref="ReferenceRates"/> table.
+/// They never move money — the rate that converts a reimbursement is the one the approver confirms, stored on the claim.
 /// </summary>
 public static class IndicativeRates
 {
-    private static readonly Dictionary<string, decimal> UsdPerUnit = new(StringComparer.Ordinal)
-    {
-        ["USD"] = 1m, ["EUR"] = 1.08m, ["GBP"] = 1.27m, ["CAD"] = 0.73m, ["AUD"] = 0.66m, ["SGD"] = 0.74m,
-        ["INR"] = 0.012m, ["PHP"] = 0.0175m, ["BRL"] = 0.18m, ["MXN"] = 0.055m, ["NGN"] = 0.00065m, ["ZAR"] = 0.054m,
-        ["PLN"] = 0.25m, ["CHF"] = 1.13m, ["SEK"] = 0.095m, ["AED"] = 0.2723m, ["JPY"] = 0.0066m, ["KRW"] = 0.00073m,
-        ["KWD"] = 3.25m,
-    };
+    public static decimal Rate(string from, string to) => ReferenceRates.Rate(from, to);
 
-    /// <summary>Units of <paramref name="to"/> per one unit of <paramref name="from"/>, to 8 decimal places.</summary>
-    public static decimal Rate(string from, string to)
-    {
-        var source = Currencies.Normalize(from);
-        var target = Currencies.Normalize(to);
-        return source == target ? 1m : Math.Round(UsdPerUnit[source] / UsdPerUnit[target], 8, MidpointRounding.AwayFromZero);
-    }
-
-    public static Money Convert(Money amount, string to) => amount.ConvertTo(to, Rate(amount.Currency, to));
+    public static Money Convert(Money amount, string to) => ReferenceRates.Convert(amount, to);
 }
-
 /// <summary>
 /// Money a worker spent on the company's behalf and wants back. Approved claims are repaid through payroll,
 /// in the worker's pay currency, at the FX rate the approver confirmed (stored here so the conversion can be audited).
