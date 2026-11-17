@@ -1,0 +1,162 @@
+@page "/billing/fx-rates"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.BillingRead)]
+@inherits AppPage
+@using Waypoint.Application.Pay
+@using Waypoint.Domain.Pay
+@inject ListFxRates ListUseCase
+@inject AddFxRate AddUseCase
+@inject RemoveFxRate RemoveUseCase
+
+<PageHeader Title="FX rates" Subtitle="The rates used to convert payroll and contractor payments into your billing currency. A document keeps the rate it was created with — changing a rate here never changes an existing invoice." BackHref="/billing" BackText="Billing" />
+
+<FormErrors Error="@Error" />
+
+@if (rates is not null)
+{
+    <Card Title="@($"In use today (to {rates.BillingCurrency})")" Flush="true">
+        @if (rates.InUse.Count == 0)
+        {
+            <EmptyState Title="Nothing to convert" Message="@($"Everyone is paid in {rates.BillingCurrency}, your billing currency.")" />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Conversion</th><th class="num">Rate</th><th>Source</th><th>Effective from</th></tr></thead>
+                    <tbody>
+                        @foreach (var quote in rates.InUse)
+                        {
+                            <tr>
+                                <td>1 @quote.BaseCurrency → @quote.QuoteCurrency</td>
+                                <td class="num">@Rate(quote.Rate)</td>
+                                <td>
+                                    @if (quote.Source == FxQuote.SourceOrganization)
+                                    {
+                                        <Badge Text="Your rate" Tone="success" />
+                                    }
+                                    else
+                                    {
+                                        <Badge Text="Waypoint reference rate" Tone="neutral" />
+                                    }
+                                </td>
+                                <td>@Fmt.Date(quote.EffectiveFrom)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+
+    <Card Title="Rate history" Flush="true">
+        @if (rates.History.Items.Count == 0)
+        {
+            <EmptyState Title="No rates entered yet" Message="Until you add one, conversions use Waypoint's reference rates." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Conversion</th><th class="num">Rate</th><th>Effective from</th><th>Note</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var rate in rates.History.Items)
+                        {
+                            <tr>
+                                <td>1 @rate.BaseCurrency → @rate.QuoteCurrency</td>
+                                <td class="num">@Rate(rate.Rate)</td>
+                                <td>@Fmt.Date(rate.EffectiveFrom)</td>
+                                <td>@(rate.Note ?? "—")</td>
+                                <td><Badge Text="@(rate.InEffect ? "In effect" : rate.Removable ? "Scheduled" : "Superseded")" Tone="@(rate.InEffect ? "success" : rate.Removable ? "info" : "neutral")" /></td>
+                                <td class="actions">
+                                    @if (rate.Removable && canManage)
+                                    {
+                                        <ActionForm Name="@($"remove-{rate.Id}")" Label="Remove" Class="btn-danger" OnSubmit="() => RemoveAsync(rate.Id)" />
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="rates.History.Page" TotalPages="rates.History.TotalPages" TotalCount="rates.History.TotalCount" />
+
+    @if (canManage)
+    {
+        <Card Title="Add a rate">
+            <p class="muted">Rates are never edited: add a new one with a later date. A rate that has not started yet can still be removed.</p>
+            <form method="post" @formname="add-rate" @onsubmit="AddAsync" class="form form-wide">
+                <AntiforgeryToken />
+                <div class="grid-2">
+                    <Field Label="From currency" For="baseCurrency" Errors="FieldErrors" Key="baseCurrency">
+                        <select id="baseCurrency" name="Input.BaseCurrency"><CurrencyOptions Selected="@Input.BaseCurrency" /></select>
+                    </Field>
+                    <Field Label="To currency" For="quoteCurrency" Errors="FieldErrors" Key="quoteCurrency">
+                        <select id="quoteCurrency" name="Input.QuoteCurrency"><CurrencyOptions Selected="@(Input.QuoteCurrency ?? rates.BillingCurrency)" /></select>
+                    </Field>
+                    <Field Label="Rate" For="rate" Errors="FieldErrors" Key="rate" Hint="How many units of the “to” currency one unit of the “from” currency buys. Up to 8 decimal places.">
+                        <input id="rate" name="Input.Rate" value="@Input.Rate" inputmode="decimal" required autocomplete="off" />
+                    </Field>
+                    <Field Label="Effective from" For="effectiveFrom" Errors="FieldErrors" Key="effectiveFrom">
+                        <input id="effectiveFrom" name="Input.EffectiveFrom" type="date" value="@Fmt.IsoDate(Input.EffectiveFrom ?? today)" required />
+                    </Field>
+                </div>
+                <Field Label="Note" For="note" Errors="FieldErrors" Key="note" Optional="true">
+                    <input id="note" name="Input.Note" value="@Input.Note" maxlength="200" />
+                </Field>
+                <button type="submit" class="btn btn-primary">Add rate</button>
+            </form>
+        </Card>
+    }
+}
+
+@code {
+    private FxRatesDto? rates;
+    private bool canManage;
+    private DateOnly today;
+
+    [SupplyParameterFromQuery(Name = "page")]
+    private int? PageNumber { get; set; }
+
+    [SupplyParameterFromForm(FormName = "add-rate")]
+    private RateInput Input { get; set; } = null!;
+
+    [Inject]
+    private TimeProvider Clock { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Input ??= new();
+        today = Clock.Today();
+        canManage = CurrentUser.Can(Permissions.BillingManage);
+        await LoadAsync(async () => rates = await ListUseCase.Handle(new PageRequest(PageNumber ?? 1), Ct));
+    }
+
+    private static string Rate(decimal rate) => rate.ToString("0.########", System.Globalization.CultureInfo.InvariantCulture);
+
+    private async Task AddAsync()
+    {
+        if (await SubmitAsync(() => AddUseCase.Handle(new AddFxRateCommand(Input.BaseCurrency ?? "", Input.QuoteCurrency ?? "", PayParsing.Amount(Input.Rate), Input.EffectiveFrom, Input.Note), Ct)))
+        {
+            RedirectWithFlash("/billing/fx-rates", "Rate added. It applies to documents created from its effective date.");
+        }
+    }
+
+    private async Task RemoveAsync(Guid rateId)
+    {
+        if (await SubmitAsync(() => RemoveUseCase.Handle(rateId, Ct)))
+        {
+            RedirectWithFlash("/billing/fx-rates", "Rate removed.");
+        }
+    }
+
+    private sealed class RateInput
+    {
+        public string? BaseCurrency { get; set; }
+        public string? QuoteCurrency { get; set; }
+        public string? Rate { get; set; }
+        public DateOnly? EffectiveFrom { get; set; }
+        public string? Note { get; set; }
+    }
+}

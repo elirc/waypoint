@@ -1,0 +1,79 @@
+@page "/contractor-invoices"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.ContractorInvoicesRead)]
+@inherits AppPage
+@using Waypoint.Application.Pay
+@using Waypoint.Domain.Pay
+@inject ListContractorInvoices ListUseCase
+
+<PageHeader Title="Contractor invoices" Subtitle="@(CurrentUser.Role == OrgRole.PeopleManager ? "Invoices from the contractors who report to you." : "Contractors submit invoices; their manager or finance approves them; finance pays.")" />
+
+@if (invoices is not null)
+{
+    <nav class="tabs" aria-label="Filter by status">
+        <a class="tab @(Status is null ? "active" : null)" href="/contractor-invoices" aria-current="@(Status is null ? "page" : null)">All (@counts.Values.Sum())</a>
+        @foreach (var status in Enum.GetValues<ContractorInvoiceStatus>())
+        {
+            <a class="tab @(Status == status ? "active" : null)" href="@($"/contractor-invoices?status={status}")" aria-current="@(Status == status ? "page" : null)">@Fmt.Label(status) (@counts.GetValueOrDefault(status))</a>
+        }
+    </nav>
+
+    <Card Flush="true">
+        @if (invoices.Items.Count == 0)
+        {
+            <EmptyState Title="@(Status is null ? "No contractor invoices yet" : $"No {Fmt.Label(Status.Value).ToLowerInvariant()} invoices")"
+                        Message="@(Status is null ? "When a contractor submits an invoice from their portal it appears here for review." : "Nothing in this status right now.")" />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Contractor</th><th>Invoice</th><th>Period</th><th class="num">Total</th><th>Submitted</th><th>Status</th></tr></thead>
+                    <tbody>
+                        @foreach (var invoice in invoices.Items)
+                        {
+                            <tr>
+                                <td>@invoice.ContractorName</td>
+                                <td><a href="@($"/contractor-invoices/{invoice.Id}")">@invoice.InvoiceNumber</a></td>
+                                <td>@Fmt.Date(invoice.PeriodStart) – @Fmt.Date(invoice.PeriodEnd)</td>
+                                <td class="num">@Fmt.Money(invoice.Total)</td>
+                                <td>@Fmt.Date(invoice.SubmittedAt)</td>
+                                <td>
+                                    <Badge Value="invoice.Status" />
+                                    @if (invoice.Status == ContractorInvoiceStatus.Approved && invoice.PaymentStatus is { } payment)
+                                    {
+                                        <Badge Text="@(payment == PaymentStatus.Failed ? "Payment failed" : "Payment in progress")" Tone="@Fmt.Tone(payment)" />
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="invoices.Page" TotalPages="invoices.TotalPages" TotalCount="invoices.TotalCount" />
+}
+
+@code {
+    private PagedResult<ContractorInvoiceSummaryDto>? invoices;
+    private IReadOnlyDictionary<ContractorInvoiceStatus, int> counts = new Dictionary<ContractorInvoiceStatus, int>();
+
+    [SupplyParameterFromQuery(Name = "page")]
+    private int? PageNumber { get; set; }
+
+    [SupplyParameterFromQuery(Name = "status")]
+    private string? StatusFilter { get; set; }
+
+    private ContractorInvoiceStatus? Status { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        // An unknown ?status= value falls back to "all" instead of failing the page.
+        Status = Enum.TryParse<ContractorInvoiceStatus>(StatusFilter, ignoreCase: true, out var parsed) && Enum.IsDefined(parsed) ? parsed : null;
+        await LoadAsync(async () =>
+        {
+            counts = await ListUseCase.CountsAsync(Ct);
+            invoices = await ListUseCase.Handle(Status, new PageRequest(PageNumber ?? 1), Ct);
+        });
+    }
+}

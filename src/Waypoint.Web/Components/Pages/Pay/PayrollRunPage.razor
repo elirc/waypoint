@@ -1,0 +1,449 @@
+@page "/payroll/runs/{Id:guid}"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.PayrollRead)]
+@inherits AppPage
+@using Waypoint.Application.Pay
+@using Waypoint.Domain.Pay
+@inject GetPayrollRun GetUseCase
+@inject CalculatePayrollRun CalculateUseCase
+@inject SubmitPayrollRun SubmitUseCase
+@inject ApprovePayrollRun ApproveUseCase
+@inject RejectPayrollRun RejectUseCase
+@inject PayPayrollRun PayUseCase
+@inject RetryPayment RetryUseCase
+@inject AddPayrollAdjustment AddAdjustmentUseCase
+@inject RemovePayrollAdjustment RemoveAdjustmentUseCase
+
+@if (run is not null)
+{
+    var period = new PayPeriod(run.Year, run.Month);
+    var editable = run.Status is PayrollRunStatus.Draft or PayrollRunStatus.Calculated;
+    var isSubmitter = run.SubmittedByUserId is { } submitter && submitter == CurrentUser.UserId;
+
+    <PageHeader Title="@($"{Fmt.Country(run.CountryCode)} — {period.Label}")" Subtitle="@($"{Fmt.Date(run.PeriodStart)} to {Fmt.Date(run.PeriodEnd)} · input cut-off {Fmt.Date(run.CutOffDate)} · pay day {Fmt.Date(run.PayDate)}")" BackHref="/payroll" BackText="Payroll">
+        <Badge Value="run.Status" />
+    </PageHeader>
+
+    <FormErrors Error="@Error" />
+
+    @if (run.Status == PayrollRunStatus.Draft && run.ReturnedReason is not null)
+    {
+        <Alert Kind="warning"><strong>Back in draft@(run.ReturnedAt is { } at ? $" since {Fmt.DateTime(at)}" : "").</strong> @run.ReturnedReason</Alert>
+    }
+
+    <div class="stats">
+        <Stat Label="Employees" Value="@run.EmployeeCount.ToString()" Hint="@(run.CalculatedAt is { } calculated ? $"Calculated {Fmt.DateTime(calculated)}" : "Not calculated yet")" />
+        <Stat Label="Gross pay" Value="@Fmt.Money(run.TotalGross)" />
+        <Stat Label="Net pay" Value="@Fmt.Money(run.TotalNet)" Hint="What employees receive" />
+        <Stat Label="Total cost" Value="@Fmt.Money(run.TotalCost)" Hint="@CostHint()" />
+    </div>
+
+    <Card Title="@StepTitle()">
+        @switch (run.Status)
+        {
+            case PayrollRunStatus.Draft:
+                <p>@(run.CalculatedAt is null ? "Calculate the run to build a payslip for everyone employed in this period." : "The figures below are out of date. Recalculate to bring the payslips in line with the inputs.")</p>
+                break;
+            case PayrollRunStatus.Calculated:
+                <p>Review the payslips and the changes against last month. When they are right, submit the run — a second person then approves it.</p>
+                break;
+            case PayrollRunStatus.PendingApproval:
+                <p>Submitted by @run.SubmittedBy on @Fmt.DateTime(run.SubmittedAt). Approving makes the payslips final, marks the inputs as paid and invoices the client. It cannot be undone; corrections go into the next run.</p>
+                @if (isSubmitter && CurrentUser.Role != OrgRole.Owner)
+                {
+                    <Alert Kind="info">You submitted this run, so someone else with approval rights has to approve it (four-eyes rule).</Alert>
+                }
+                else if (isSubmitter)
+                {
+                    <Alert Kind="warning">You submitted this run yourself. As the owner you may still approve it; the override is recorded in the audit log.</Alert>
+                }
+                break;
+            case PayrollRunStatus.Approved:
+                <p>
+                    Approved by @run.ApprovedBy on @Fmt.DateTime(run.ApprovedAt)@(run.FourEyesOverridden ? " (owner approved their own submission)" : "").
+                    @if (run.Invoice is { } invoice)
+                    {
+                        <span>The client was invoiced <a href="@($"/billing/invoices/{invoice.Id}")">@invoice.Number</a> for @Fmt.Money(invoice.Total) (1 @run.Currency = @invoice.FxRate.ToString("0.########", System.Globalization.CultureInfo.InvariantCulture) @invoice.BillingCurrency, fixed at approval).</span>
+                    }
+                </p>
+                @if (run.Invoice is { Status: not ClientInvoiceDisplayStatus.Paid } unpaid)
+                {
+                    <Alert Kind="warning">Not funded yet: @Fmt.Money(unpaid.Outstanding) is outstanding on @unpaid.Number. Employees can be paid once the client's payment is recorded under Billing.</Alert>
+                }
+                @if (run.Payments.Pending > 0)
+                {
+                    <Alert Kind="info">@run.Payments.Pending payment(s) are being processed. Reload this page in a few seconds.</Alert>
+                }
+                break;
+            case PayrollRunStatus.Paid:
+                <p>Approved by @run.ApprovedBy on @Fmt.DateTime(run.ApprovedAt). All @run.Payments.Succeeded payments succeeded; the run was completed on @Fmt.DateTime(run.PaidAt).
+                    @if (run.Invoice is { } paidInvoice)
+                    {
+                        <span>Client invoice: <a href="@($"/billing/invoices/{paidInvoice.Id}")">@paidInvoice.Number</a>.</span>
+                    }
+                </p>
+                break;
+        }
+
+        <div class="toolbar">
+            @if (canManage && run.Status is PayrollRunStatus.Draft or PayrollRunStatus.Calculated or PayrollRunStatus.PendingApproval)
+            {
+                <form method="post" @formname="calculate" @onsubmit="CalculateAsync" class="inline">
+                    <AntiforgeryToken />
+                    <input type="hidden" name="Step.Version" value="@run.Version" />
+                    <button type="submit" class="btn @(run.Status == PayrollRunStatus.Draft ? "btn-primary" : null)">@(run.CalculatedAt is null ? "Calculate" : "Recalculate")</button>
+                </form>
+            }
+            @if (canManage && run.Status == PayrollRunStatus.Calculated)
+            {
+                <form method="post" @formname="submit" @onsubmit="SubmitRunAsync" class="inline">
+                    <AntiforgeryToken />
+                    <input type="hidden" name="Step.Version" value="@run.Version" />
+                    <button type="submit" class="btn btn-primary">Submit for approval</button>
+                </form>
+            }
+            @if (canApprove && run.Status == PayrollRunStatus.PendingApproval)
+            {
+                <form method="post" @formname="approve" @onsubmit="ApproveAsync" class="inline">
+                    <AntiforgeryToken />
+                    <input type="hidden" name="Step.Version" value="@run.Version" />
+                    <button type="submit" class="btn btn-primary">Approve payroll</button>
+                </form>
+            }
+            @if (canApprove && run.Status == PayrollRunStatus.Approved && run.Payments.Pending == 0 && run.Invoice is null or { Status: ClientInvoiceDisplayStatus.Paid })
+            {
+                <ActionForm Name="pay" Label="@(run.Payments.Failed > 0 ? "Retry failed payments" : "Pay employees")" Class="btn-primary" OnSubmit="PayAsync" />
+            }
+        </div>
+
+        @if (canApprove && run.Status == PayrollRunStatus.PendingApproval)
+        {
+            <form method="post" @formname="reject" @onsubmit="RejectAsync" class="form">
+                <AntiforgeryToken />
+                <input type="hidden" name="Step.Version" value="@run.Version" />
+                <Field Label="Send back with a reason" For="reason" Errors="FieldErrors" Key="reason" Hint="The preparer sees this and the run returns to draft.">
+                    <textarea id="reason" name="Step.Reason" rows="2" maxlength="500">@Step.Reason</textarea>
+                </Field>
+                <button type="submit" class="btn btn-danger">Reject</button>
+            </form>
+        }
+    </Card>
+
+    @if (run.Payments.Failures.Count > 0)
+    {
+        <Card Title="Failed payments" Flush="true">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Employee</th><th class="num">Amount</th><th>Reason</th><th class="num">Attempts</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var failure in run.Payments.Failures)
+                        {
+                            <tr>
+                                <td>@failure.BeneficiaryName</td>
+                                <td class="num">@Fmt.Money(failure.Amount)</td>
+                                <td>@failure.FailureMessage <span class="muted">(@failure.FailureCode)</span></td>
+                                <td class="num">@failure.Attempts</td>
+                                <td class="actions">
+                                    @if (canApprove)
+                                    {
+                                        <ActionForm Name="@($"retry-{failure.PaymentId}")" Label="Retry" OnSubmit="() => RetryAsync(failure.PaymentId)" />
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </Card>
+    }
+
+    <Card Title="Payslips" Flush="true">
+        @if (run.Payslips.Items.Count == 0)
+        {
+            <EmptyState Title="@(run.CalculatedAt is null ? "No payslips yet" : "Nobody to pay in this period")" Message="@(run.CalculatedAt is null ? "Calculate the run to create them." : "No employee in this country was employed during this month.")" />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th>Employee</th><th class="num">Gross</th><th class="num">Social contributions</th><th class="num">Income tax</th><th class="num">Other deductions</th>
+                            <th class="num">Reimbursed</th><th class="num">Net pay</th><th class="num">Employer cost</th><th>Against last month</th>
+                            @if (run.Status is PayrollRunStatus.Approved or PayrollRunStatus.Paid)
+                            {
+                                <th>Payment</th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var slip in run.Payslips.Items)
+                        {
+                            <tr>
+                                <td>
+                                    <a href="@($"/payroll/payslips/{slip.Id}")">@slip.WorkerName</a>
+                                    <div class="muted">@(slip.Department ?? "No department")@(slip.IsProrated ? $" · {slip.PaidDays} of {slip.WorkingDays} days" : "")</div>
+                                </td>
+                                <td class="num">@Fmt.Money(slip.Gross)</td>
+                                <td class="num">@Fmt.Money(slip.EmployeeContributions)</td>
+                                <td class="num">@Fmt.Money(slip.IncomeTax)</td>
+                                <td class="num">@Fmt.Money(slip.OtherDeductions)</td>
+                                <td class="num">@Fmt.Money(slip.Reimbursements)</td>
+                                <td class="num"><strong>@Fmt.Money(slip.Net)</strong></td>
+                                <td class="num">@Fmt.Money(slip.TotalCost)</td>
+                                <td>
+                                    @switch (slip.Variance)
+                                    {
+                                        case PayVariance.New:
+                                            <Badge Text="New this month" Tone="info" />
+                                            break;
+                                        case PayVariance.Changed:
+                                            <Badge Text="@VarianceText(slip)" Tone="warning" />
+                                            break;
+                                        default:
+                                            <span class="muted">@VarianceText(slip)</span>
+                                            break;
+                                    }
+                                </td>
+                                @if (run.Status is PayrollRunStatus.Approved or PayrollRunStatus.Paid)
+                                {
+                                    <td>
+                                        @if (slip.PaymentStatus is { } payment)
+                                        {
+                                            <Badge Value="payment" />
+                                        }
+                                        else
+                                        {
+                                            <span class="muted">Not sent</span>
+                                        }
+                                    </td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="run.Payslips.Page" TotalPages="run.Payslips.TotalPages" TotalCount="run.Payslips.TotalCount" />
+
+    <Card Title="Adjustments" Flush="@(run.Adjustments.Count > 0 && !(editable && canManage))">
+        @if (run.Adjustments.Count == 0)
+        {
+            <p class="muted">No manual adjustments on this run. @(run.ProviderInputCount > 0 ? $"{run.ProviderInputCount} input(s) came from time off, expenses and benefits." : "Approved time off, expenses and benefit deductions are pulled in automatically when the run is calculated.")</p>
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Employee</th><th>Type</th><th>Description</th><th class="num">Amount</th><th><span class="sr-only">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var adjustment in run.Adjustments)
+                        {
+                            <tr>
+                                <td>@adjustment.WorkerName</td>
+                                <td>@Fmt.Label(adjustment.Kind)</td>
+                                <td>@adjustment.Description</td>
+                                <td class="num">@Fmt.Money(adjustment.Amount)</td>
+                                <td class="actions">
+                                    @if (editable && canManage)
+                                    {
+                                        <ActionForm Name="@($"remove-adjustment-{adjustment.Id}")" Label="Remove" Class="btn-danger" OnSubmit="() => RemoveAdjustmentAsync(adjustment.Id)" />
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+
+        @if (editable && canManage)
+        {
+            @if (run.Workers.Count == 0)
+            {
+                <p class="muted">There is nobody on this run to adjust.</p>
+            }
+            else
+            {
+                <form method="post" @formname="add-adjustment" @onsubmit="AddAdjustmentAsync" class="form form-wide">
+                    <AntiforgeryToken />
+                    <div class="grid-2">
+                        <Field Label="Employee" For="workerId" Errors="FieldErrors" Key="workerId">
+                            <select id="workerId" name="Adjustment.WorkerId" required>
+                                <option value="">Choose an employee…</option>
+                                @foreach (var worker in run.Workers)
+                                {
+                                    <option value="@worker.WorkerId" selected="@(worker.WorkerId == Adjustment.WorkerId)">@worker.Name</option>
+                                }
+                            </select>
+                        </Field>
+                        <Field Label="Type" For="kind" Errors="FieldErrors" Key="kind" Hint="Bonus and allowance are taxed. A deduction comes off net pay. A reimbursement is added to net pay untaxed.">
+                            <select id="kind" name="Adjustment.Kind">
+                                @foreach (var kind in Enum.GetValues<PayrollAdjustmentKind>())
+                                {
+                                    <option value="@kind" selected="@(kind == Adjustment.Kind)">@Fmt.Label(kind)</option>
+                                }
+                            </select>
+                        </Field>
+                        <Field Label="@($"Amount ({run.Currency})")" For="amount" Errors="FieldErrors" Key="amount">
+                            <input id="amount" name="Adjustment.Amount" value="@Adjustment.Amount" inputmode="decimal" required autocomplete="off" />
+                        </Field>
+                        <Field Label="Description" For="description" Errors="FieldErrors" Key="description" Hint="Shown on the payslip.">
+                            <input id="description" name="Adjustment.Description" value="@Adjustment.Description" maxlength="200" required />
+                        </Field>
+                    </div>
+                    <button type="submit" class="btn">Add adjustment</button>
+                </form>
+            }
+        }
+        else if (run.Status is PayrollRunStatus.Approved or PayrollRunStatus.Paid)
+        {
+            <p class="muted @(run.Adjustments.Count > 0 ? "card-body" : null)">This run is final. To correct a payslip, add an adjustment to the next run.</p>
+        }
+    </Card>
+}
+
+@code {
+    private PayrollRunDetailDto? run;
+    private bool canManage;
+    private bool canApprove;
+
+    [Parameter]
+    public Guid Id { get; set; }
+
+    [SupplyParameterFromQuery(Name = "page")]
+    private int? PageNumber { get; set; }
+
+    // No FormName: bound for whichever of the step forms (calculate / submit / approve / reject) was posted.
+    [SupplyParameterFromForm]
+    private StepInput Step { get; set; } = null!;
+
+    [SupplyParameterFromForm(FormName = "add-adjustment")]
+    private AdjustmentInput Adjustment { get; set; } = null!;
+
+    private string Url => $"/payroll/runs/{Id}";
+
+    protected override async Task OnInitializedAsync()
+    {
+        Step ??= new();
+        Adjustment ??= new();
+        canManage = CurrentUser.Can(Permissions.PayrollManage);
+        canApprove = CurrentUser.Can(Permissions.PayrollApprove);
+        await LoadAsync(async () => run = await GetUseCase.Handle(Id, new PageRequest(PageNumber ?? 1, 50), Ct));
+    }
+
+    private string StepTitle() => run!.Status switch
+    {
+        PayrollRunStatus.Draft => "Step 1 of 4 — calculate",
+        PayrollRunStatus.Calculated => "Step 2 of 4 — review and submit",
+        PayrollRunStatus.PendingApproval => "Step 3 of 4 — approval",
+        PayrollRunStatus.Approved => "Step 4 of 4 — fund and pay",
+        _ => "Completed",
+    };
+
+    private string CostHint()
+    {
+        if (!run!.HasPreviousRun || run.PreviousTotalCost.IsZero || run.CalculatedAt is null)
+        {
+            return "Gross + employer contributions + reimbursements";
+        }
+
+        var change = (run.TotalCost.Amount - run.PreviousTotalCost.Amount) / run.PreviousTotalCost.Amount;
+        if (decimal.Round(change, 4) == 0m)
+        {
+            return $"No change against last month ({Fmt.Money(run.PreviousTotalCost)})";
+        }
+
+        return $"{(change >= 0 ? "+" : "−")}{Fmt.Percent(Math.Abs(decimal.Round(change, 4)))} against last month ({Fmt.Money(run.PreviousTotalCost)})";
+    }
+
+    private static string VarianceText(PayslipRowDto slip) => slip.NetChangePercent switch
+    {
+        null => "—",
+        0m => "No change",
+        var change => $"{(change > 0 ? "+" : "−")}{Math.Abs(change.Value).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)}% net pay",
+    };
+
+    private async Task CalculateAsync()
+    {
+        PayrollCalculationOutcome? outcome = null;
+        if (await SubmitAsync(async () => outcome = await CalculateUseCase.Handle(new RunVersionCommand(Id, Step.Version), Ct)))
+        {
+            var message = $"Calculated {outcome!.EmployeeCount} payslip(s).";
+            RedirectWithFlash(Url, outcome.Warnings.Count > 0 ? $"{message} Check: {string.Join(" ", outcome.Warnings)}" : message);
+        }
+    }
+
+    private async Task SubmitRunAsync()
+    {
+        if (await SubmitAsync(() => SubmitUseCase.Handle(new RunVersionCommand(Id, Step.Version), Ct)))
+        {
+            RedirectWithFlash(Url, "Submitted for approval. Approvers have been notified.");
+        }
+    }
+
+    private async Task ApproveAsync()
+    {
+        ApprovedPayrollRun? approved = null;
+        if (await SubmitAsync(async () => approved = await ApproveUseCase.Handle(new RunVersionCommand(Id, Step.Version), Ct)))
+        {
+            RedirectWithFlash(Url, $"Payroll approved. Payslips are final and the client was invoiced ({approved!.InvoiceNumber}).");
+        }
+    }
+
+    private async Task RejectAsync()
+    {
+        if (await SubmitAsync(() => RejectUseCase.Handle(new RejectPayrollRunCommand(Id, Step.Reason ?? "", Step.Version), Ct)))
+        {
+            RedirectWithFlash(Url, "Run sent back to draft.");
+        }
+    }
+
+    private async Task PayAsync()
+    {
+        PayoutRequested? payout = null;
+        if (await SubmitAsync(async () => payout = await PayUseCase.Handle(Id, Ct)))
+        {
+            RedirectWithFlash(Url, payout!.AlreadyComplete ? "Nothing left to pay — the run is complete." : $"Payout requested for {payout.NewPayments + payout.Retried} payment(s). They are processed in the background.");
+        }
+    }
+
+    private async Task RetryAsync(Guid paymentId)
+    {
+        if (await SubmitAsync(() => RetryUseCase.Handle(paymentId, Ct)))
+        {
+            RedirectWithFlash(Url, "Payment queued again.");
+        }
+    }
+
+    private async Task AddAdjustmentAsync()
+    {
+        var amount = PayParsing.Amount(Adjustment.Amount);
+        if (await SubmitAsync(() => AddAdjustmentUseCase.Handle(new AddPayrollAdjustmentCommand(Id, Adjustment.WorkerId, Adjustment.Kind, amount, Adjustment.Description ?? ""), Ct)))
+        {
+            RedirectWithFlash(Url, "Adjustment added. Recalculate the run to apply it.");
+        }
+    }
+
+    private async Task RemoveAdjustmentAsync(Guid adjustmentId)
+    {
+        if (await SubmitAsync(() => RemoveAdjustmentUseCase.Handle(Id, adjustmentId, Ct)))
+        {
+            RedirectWithFlash(Url, "Adjustment removed.");
+        }
+    }
+
+    private sealed class StepInput
+    {
+        public uint? Version { get; set; }
+        public string? Reason { get; set; }
+    }
+
+    private sealed class AdjustmentInput
+    {
+        public Guid? WorkerId { get; set; }
+        public PayrollAdjustmentKind Kind { get; set; }
+        public string? Amount { get; set; }
+        public string? Description { get; set; }
+    }
+}

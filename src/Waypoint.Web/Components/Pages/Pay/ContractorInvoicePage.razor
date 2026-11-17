@@ -1,0 +1,196 @@
+@page "/contractor-invoices/{Id:guid}"
+@page "/me/pay/invoices/{Id:guid}"
+@* Any signed-in user may route here; GetContractorInvoice decides: the contractor's own invoice, or staff within their scope. Otherwise 404. *@
+@attribute [Authorize]
+@inherits AppPage
+@using Waypoint.Application.Pay
+@using Waypoint.Domain.Pay
+@inject GetContractorInvoice GetUseCase
+@inject ReviewContractorInvoice ReviewUseCase
+@inject PayContractorInvoice PayUseCase
+
+@if (invoice is not null)
+{
+    <PageHeader Title="@($"Invoice {invoice.InvoiceNumber}")" Subtitle="@($"{invoice.ContractorName} · {Fmt.Date(invoice.PeriodStart)} – {Fmt.Date(invoice.PeriodEnd)}")"
+                BackHref="@(selfView ? "/me/pay" : "/contractor-invoices")" BackText="@(selfView ? "My pay" : "Contractor invoices")">
+        <Badge Value="invoice.Status" />
+    </PageHeader>
+
+    <FormErrors Error="@Error" />
+
+    @if (invoice.Status == ContractorInvoiceStatus.Rejected)
+    {
+        <Alert Kind="danger">
+            <strong>Rejected by @invoice.ReviewedByName on @Fmt.DateTime(invoice.ReviewedAt).</strong> @invoice.RejectionReason
+            @if (invoice.IsOwn)
+            {
+                <span> Correct it and <a href="/me/pay">submit it again</a> — you can reuse the same invoice number.</span>
+            }
+        </Alert>
+    }
+    @if (invoice.Payment is { Status: PaymentStatus.Failed } failed)
+    {
+        <Alert Kind="danger"><strong>The payment failed</strong> (attempt @failed.Attempts): @failed.FailureMessage @(invoice.IsOwn ? "Finance has been told and will retry it; check that your bank details are up to date." : "Nothing was sent. Retrying uses the same payment reference, so the contractor cannot be paid twice.")</Alert>
+    }
+    @if (invoice.Payment is { Status: PaymentStatus.Pending })
+    {
+        <Alert Kind="info">The payment is being processed. Reload this page in a few seconds.</Alert>
+    }
+
+    <div class="grid-2">
+        <Card Title="Details">
+            <dl class="dl">
+                <dt>Contractor</dt><dd>@invoice.ContractorName</dd>
+                <dt>Invoice number</dt><dd>@invoice.InvoiceNumber</dd>
+                <dt>Period</dt><dd>@Fmt.Date(invoice.PeriodStart) – @Fmt.Date(invoice.PeriodEnd)</dd>
+                <dt>Submitted</dt><dd>@Fmt.DateTime(invoice.SubmittedAt)</dd>
+                <dt>Total</dt><dd><strong>@Fmt.Money(invoice.Total)</strong></dd>
+                <dt>Attachment</dt>
+                <dd>
+                    @if (invoice.AttachmentFileId is { } fileId)
+                    {
+                        <a href="@($"/files/{fileId}")" data-enhance-nav="false">@(invoice.AttachmentFileName ?? "Download")</a>
+                    }
+                    else
+                    {
+                        <span class="muted">None</span>
+                    }
+                </dd>
+                @if (!string.IsNullOrWhiteSpace(invoice.Notes))
+                {
+                    <dt>Notes</dt><dd class="pre-wrap">@invoice.Notes</dd>
+                }
+            </dl>
+        </Card>
+
+        <Card Title="Progress">
+            <dl class="dl">
+                <dt>Review</dt>
+                <dd>
+                    @if (invoice.ReviewedAt is null)
+                    {
+                        <span>Waiting for the contractor's manager or finance</span>
+                    }
+                    else
+                    {
+                        <span>@(invoice.Status == ContractorInvoiceStatus.Rejected ? "Rejected" : "Approved") by @invoice.ReviewedByName, @Fmt.DateTime(invoice.ReviewedAt)</span>
+                    }
+                </dd>
+                <dt>Payment</dt>
+                <dd>
+                    @if (invoice.Payment is { } payment)
+                    {
+                        <Badge Value="payment.Status" />
+                        @if (payment.Status == PaymentStatus.Succeeded)
+                        {
+                            <span> @Fmt.DateTime(payment.CompletedAt) · reference <code>@payment.ProviderReference</code></span>
+                        }
+                    }
+                    else
+                    {
+                        <span class="muted">@(invoice.Status == ContractorInvoiceStatus.Approved ? "Approved, not paid yet" : "—")</span>
+                    }
+                </dd>
+                @if (!invoice.IsOwn)
+                {
+                    <dt>Billed to client</dt>
+                    <dd>@(invoice.BilledToClient ? "Yes, passed through on a Waypoint invoice" : invoice.Status == ContractorInvoiceStatus.Paid ? "Not yet — it will be on the next invoice" : "After it is paid")</dd>
+                }
+            </dl>
+
+            @if (invoice.CanReview || invoice.CanPay)
+            {
+                <div class="toolbar review-actions">
+                    @if (invoice.CanReview)
+                    {
+                        <ActionForm Name="approve" Label="Approve" Class="btn-primary" OnSubmit="ApproveAsync" />
+                    }
+                    @if (invoice.CanPay)
+                    {
+                        <ActionForm Name="pay" Label="@(invoice.Payment is { Status: PaymentStatus.Failed } ? "Retry payment" : $"Pay {Fmt.Money(invoice.Total)}")" Class="btn-primary" OnSubmit="PayAsync" />
+                    }
+                </div>
+            }
+            @if (invoice.CanReview)
+            {
+                <form method="post" @formname="reject" @onsubmit="RejectAsync" class="form">
+                    <AntiforgeryToken />
+                    <Field Label="Reject with a reason" For="reason" Errors="FieldErrors" Key="reason" Hint="The contractor sees this.">
+                        <textarea id="reason" name="Review.Reason" rows="2" maxlength="500">@Review.Reason</textarea>
+                    </Field>
+                    <button type="submit" class="btn btn-danger">Reject</button>
+                </form>
+            }
+        </Card>
+    </div>
+
+    <Card Title="Lines" Flush="true">
+        <div class="table-wrap">
+            <table class="table">
+                <thead><tr><th>Description</th><th class="num">Quantity</th><th class="num">Unit price</th><th class="num">Amount</th></tr></thead>
+                <tbody>
+                    @foreach (var line in invoice.Lines)
+                    {
+                        <tr>
+                            <td>@line.Description</td>
+                            <td class="num">@line.Quantity.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)</td>
+                            <td class="num">@Fmt.Money(line.UnitPrice)</td>
+                            <td class="num">@Fmt.Money(line.Amount)</td>
+                        </tr>
+                    }
+                </tbody>
+                <tfoot><tr><td colspan="3">Total</td><td class="num">@Fmt.Money(invoice.Total)</td></tr></tfoot>
+            </table>
+        </div>
+    </Card>
+}
+
+@code {
+    private ContractorInvoiceDetailDto? invoice;
+    private bool selfView;
+
+    [Parameter]
+    public Guid Id { get; set; }
+
+    [SupplyParameterFromForm(FormName = "reject")]
+    private ReviewInput Review { get; set; } = null!;
+
+    private string Url => selfView ? $"/me/pay/invoices/{Id}" : $"/contractor-invoices/{Id}";
+
+    protected override async Task OnInitializedAsync()
+    {
+        Review ??= new();
+        // The contractor's own view, whichever of the two routes they arrived by.
+        selfView = Nav.ToBaseRelativePath(Nav.Uri).StartsWith("me/", StringComparison.Ordinal) || !CurrentUser.Can(Permissions.ContractorInvoicesRead);
+        await LoadAsync(async () => invoice = await GetUseCase.Handle(Id, Ct));
+    }
+
+    private async Task ApproveAsync()
+    {
+        if (await SubmitAsync(() => ReviewUseCase.Handle(new ReviewContractorInvoiceCommand(Id, true), Ct)))
+        {
+            RedirectWithFlash(Url, "Invoice approved. Finance has been notified that it is ready to pay.");
+        }
+    }
+
+    private async Task RejectAsync()
+    {
+        if (await SubmitAsync(() => ReviewUseCase.Handle(new ReviewContractorInvoiceCommand(Id, false, Review.Reason), Ct)))
+        {
+            RedirectWithFlash(Url, "Invoice rejected. The contractor has been notified.");
+        }
+    }
+
+    private async Task PayAsync()
+    {
+        if (await SubmitAsync(() => PayUseCase.Handle(Id, Ct)))
+        {
+            RedirectWithFlash(Url, "Payment queued. It is processed in the background.");
+        }
+    }
+
+    private sealed class ReviewInput
+    {
+        public string? Reason { get; set; }
+    }
+}

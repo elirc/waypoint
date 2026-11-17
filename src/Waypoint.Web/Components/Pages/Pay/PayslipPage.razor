@@ -1,0 +1,158 @@
+@page "/payroll/payslips/{Id:guid}"
+@page "/me/pay/payslips/{Id:guid}"
+@* Any signed-in user may route here; GetPayslip decides: the employee's own FINAL payslip, or payroll.read. Otherwise 404. *@
+@attribute [Authorize]
+@inherits AppPage
+@using Waypoint.Application.Pay
+@using Waypoint.Domain.Pay
+@inject GetPayslip GetUseCase
+
+@if (slip is not null)
+{
+    var period = new PayPeriod(slip.Year, slip.Month);
+    var staffView = CurrentUser.Can(Permissions.PayrollRead) && !Nav.ToBaseRelativePath(Nav.Uri).StartsWith("me/", StringComparison.Ordinal);
+
+    <PageHeader Title="@($"Payslip — {period.Label}")" Subtitle="@slip.WorkerName"
+                BackHref="@(staffView ? $"/payroll/runs/{slip.PayrollRunId}" : "/me/pay")" BackText="@(staffView ? "Payroll run" : "My pay")">
+        @if (!slip.IsFinal)
+        {
+            <Badge Text="Draft — not final" Tone="warning" />
+        }
+        else if (slip.PaymentStatus is { } payment)
+        {
+            <Badge Text="@(payment == PaymentStatus.Succeeded ? "Paid" : payment == PaymentStatus.Failed ? "Payment failed" : "Payment in progress")" Tone="@Fmt.Tone(payment)" />
+        }
+        else
+        {
+            <Badge Text="Final" Tone="success" />
+        }
+    </PageHeader>
+
+    @if (!slip.IsFinal)
+    {
+        <Alert Kind="warning">This is a working copy. It can still change until the payroll run is approved, and the employee cannot see it yet.</Alert>
+    }
+
+    <p class="muted print-hint">To keep a copy, print this page or save it as PDF from your browser (Ctrl/Cmd + P).</p>
+
+    <Card Class="payslip">
+        <div class="grid-2 payslip-parties">
+            <dl class="dl">
+                <dt>Employer</dt><dd>@slip.EmployerName <span class="muted">via Waypoint (Employer of Record)</span></dd>
+                <dt>Employee</dt><dd>@slip.WorkerName</dd>
+                <dt>Job title</dt><dd>@slip.JobTitle</dd>
+                <dt>Department</dt><dd>@(slip.Department ?? "—")</dd>
+            </dl>
+            <dl class="dl">
+                <dt>Country</dt><dd>@Fmt.Country(slip.CountryCode)</dd>
+                <dt>Pay period</dt><dd>@Fmt.Date(slip.PeriodStart) – @Fmt.Date(slip.PeriodEnd)</dd>
+                <dt>Pay day</dt><dd>@Fmt.Date(slip.PayDate)@(slip.PaidAt is { } paidAt ? $" (paid {Fmt.Date(paidAt)})" : "")</dd>
+                <dt>Annual salary</dt><dd>@Fmt.Money(slip.AnnualSalary)</dd>
+                <dt>Days paid</dt><dd>@slip.PaidDays of @slip.WorkingDays working days@(slip.UnpaidLeaveDays > 0 ? $", {slip.UnpaidLeaveDays.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)} unpaid leave" : "")</dd>
+            </dl>
+        </div>
+
+        <div class="table-wrap">
+            <table class="table payslip-table">
+                <thead><tr><th>Earnings</th><th class="num">Amount</th></tr></thead>
+                <tbody>
+                    @foreach (var line in Lines(PayLineCategory.Earning))
+                    {
+                        <tr><td>@line.Description</td><td class="num">@Fmt.Money(line.Amount)</td></tr>
+                    }
+                </tbody>
+                <tfoot><tr><td>Gross pay</td><td class="num">@Fmt.Money(slip.Gross)</td></tr></tfoot>
+            </table>
+        </div>
+
+        <div class="table-wrap">
+            <table class="table payslip-table">
+                <thead><tr><th>Deductions</th><th class="num">Amount</th></tr></thead>
+                <tbody>
+                    @foreach (var line in Lines(PayLineCategory.EmployeeContribution))
+                    {
+                        <tr><td>@line.Description <span class="muted">(social contribution)</span></td><td class="num">@Fmt.Money(line.Amount)</td></tr>
+                    }
+                    @foreach (var line in Lines(PayLineCategory.IncomeTax))
+                    {
+                        <tr><td>@line.Description</td><td class="num">@Fmt.Money(line.Amount)</td></tr>
+                    }
+                    @foreach (var line in Lines(PayLineCategory.Deduction))
+                    {
+                        <tr><td>@line.Description</td><td class="num">@Fmt.Money(line.Amount)</td></tr>
+                    }
+                </tbody>
+                <tfoot><tr><td>Total deductions</td><td class="num">@Fmt.Money(slip.EmployeeContributions + slip.IncomeTax + slip.OtherDeductions)</td></tr></tfoot>
+            </table>
+        </div>
+
+        @if (Lines(PayLineCategory.Reimbursement).Any())
+        {
+            <div class="table-wrap">
+                <table class="table payslip-table">
+                    <thead><tr><th>Reimbursements (not taxed)</th><th class="num">Amount</th></tr></thead>
+                    <tbody>
+                        @foreach (var line in Lines(PayLineCategory.Reimbursement))
+                        {
+                            <tr><td>@line.Description</td><td class="num">@Fmt.Money(line.Amount)</td></tr>
+                        }
+                    </tbody>
+                    <tfoot><tr><td>Total reimbursements</td><td class="num">@Fmt.Money(slip.Reimbursements)</td></tr></tfoot>
+                </table>
+            </div>
+        }
+
+        <div class="payslip-net">
+            <span>Net pay</span>
+            <strong>@Fmt.Money(slip.Net)</strong>
+        </div>
+    </Card>
+
+    <Card Title="Year to date" Flush="true">
+        <div class="table-wrap">
+            <table class="table">
+                <thead><tr><th>@slip.Year, up to @period.Label (@slip.YearToDate.Payslips payslip@(slip.YearToDate.Payslips == 1 ? "" : "s"))</th><th class="num">This payslip</th><th class="num">Year to date</th></tr></thead>
+                <tbody>
+                    <tr><td>Gross pay</td><td class="num">@Fmt.Money(slip.Gross)</td><td class="num">@Fmt.Money(slip.YearToDate.Gross)</td></tr>
+                    <tr><td>Social contributions</td><td class="num">@Fmt.Money(slip.EmployeeContributions)</td><td class="num">@Fmt.Money(slip.YearToDate.EmployeeContributions)</td></tr>
+                    <tr><td>Income tax</td><td class="num">@Fmt.Money(slip.IncomeTax)</td><td class="num">@Fmt.Money(slip.YearToDate.IncomeTax)</td></tr>
+                    <tr><td>Other deductions</td><td class="num">@Fmt.Money(slip.OtherDeductions)</td><td class="num">@Fmt.Money(slip.YearToDate.OtherDeductions)</td></tr>
+                    <tr><td>Reimbursements</td><td class="num">@Fmt.Money(slip.Reimbursements)</td><td class="num">@Fmt.Money(slip.YearToDate.Reimbursements)</td></tr>
+                </tbody>
+                <tfoot><tr><td>Net pay</td><td class="num">@Fmt.Money(slip.Net)</td><td class="num">@Fmt.Money(slip.YearToDate.Net)</td></tr></tfoot>
+            </table>
+        </div>
+    </Card>
+
+    <Card Title="Paid by your employer on top of your salary" Flush="true">
+        <div class="table-wrap">
+            <table class="table">
+                <thead><tr><th>Employer contribution</th><th class="num">Amount</th></tr></thead>
+                <tbody>
+                    @foreach (var line in Lines(PayLineCategory.EmployerContribution))
+                    {
+                        <tr><td>@line.Description</td><td class="num">@Fmt.Money(line.Amount)</td></tr>
+                    }
+                    @if (!Lines(PayLineCategory.EmployerContribution).Any())
+                    {
+                        <tr><td colspan="2" class="muted">No employer contributions apply in @Fmt.Country(slip.CountryCode).</td></tr>
+                    }
+                </tbody>
+                <tfoot><tr><td>Total employer contributions (not deducted from your pay)</td><td class="num">@Fmt.Money(slip.EmployerContributions)</td></tr></tfoot>
+            </table>
+        </div>
+    </Card>
+
+    <p class="muted">Statutory amounts use simplified, illustrative country rules and are not tax advice.</p>
+}
+
+@code {
+    private PayslipDetailDto? slip;
+
+    [Parameter]
+    public Guid Id { get; set; }
+
+    protected override Task OnInitializedAsync() => LoadAsync(async () => slip = await GetUseCase.Handle(Id, Ct));
+
+    private IEnumerable<PayslipLineDto> Lines(PayLineCategory category) => slip!.Lines.Where(l => l.Category == category);
+}

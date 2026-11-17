@@ -1,0 +1,242 @@
+@page "/me/pay"
+@attribute [Authorize(Policy = Policies.WorkerPortal)]
+@inherits AppPage
+@using Waypoint.Application.Pay
+@using Waypoint.Domain.Pay
+@inject GetMyPay MyPayUseCase
+@inject SubmitContractorInvoice SubmitUseCase
+
+@if (pay is not null && pay.WorkerType == WorkerType.EorEmployee)
+{
+    <PageHeader Title="My pay" Subtitle="Your payslips. A payslip appears here when the month's payroll is approved." />
+
+    <Card Flush="true">
+        @if (pay.Payslips is null || pay.Payslips.Items.Count == 0)
+        {
+            <EmptyState Title="No payslips yet" Message="Your first payslip appears here once your first payroll has been approved — normally a few days before pay day at the end of the month." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Period</th><th>Pay day</th><th class="num">Gross</th><th class="num">Net pay</th><th>Status</th></tr></thead>
+                    <tbody>
+                        @foreach (var slip in pay.Payslips.Items)
+                        {
+                            <tr>
+                                <td><a href="@($"/me/pay/payslips/{slip.Id}")">@(new PayPeriod(slip.Year, slip.Month).Label)</a></td>
+                                <td>@Fmt.Date(slip.PayDate)</td>
+                                <td class="num">@Fmt.Money(slip.Gross)</td>
+                                <td class="num"><strong>@Fmt.Money(slip.Net)</strong></td>
+                                <td><Badge Text="@(slip.PaymentStatus == PaymentStatus.Succeeded ? "Paid" : "Payment scheduled")" Tone="@(slip.PaymentStatus == PaymentStatus.Succeeded ? "success" : "info")" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    @if (pay.Payslips is not null)
+    {
+        <Pager Page="pay.Payslips.Page" TotalPages="pay.Payslips.TotalPages" TotalCount="pay.Payslips.TotalCount" />
+    }
+}
+else if (pay is not null)
+{
+    var terms = pay.ContractorTerms;
+    var hourly = terms?.PayBasis == PayBasis.Hourly;
+
+    <PageHeader Title="My pay" Subtitle="Send your invoices here and follow them through review and payment." />
+
+    <FormErrors Error="@Error" />
+
+    <Card Title="My invoices" Flush="true">
+        @if (pay.Invoices is null || pay.Invoices.Items.Count == 0)
+        {
+            <EmptyState Title="No invoices yet" Message="Submit your first invoice with the form below. Your manager or the finance team reviews it, then it is paid to your bank account." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Invoice</th><th>Period</th><th class="num">Total</th><th>Submitted</th><th>Status</th><th>Paid</th></tr></thead>
+                    <tbody>
+                        @foreach (var invoice in pay.Invoices.Items)
+                        {
+                            <tr>
+                                <td><a href="@($"/me/pay/invoices/{invoice.Id}")">@invoice.InvoiceNumber</a></td>
+                                <td>@Fmt.Date(invoice.PeriodStart) – @Fmt.Date(invoice.PeriodEnd)</td>
+                                <td class="num">@Fmt.Money(invoice.Total)</td>
+                                <td>@Fmt.Date(invoice.SubmittedAt)</td>
+                                <td><Badge Value="invoice.Status" /></td>
+                                <td>@(invoice.PaidAt is { } paidAt ? Fmt.Date(paidAt) : invoice.Status == ContractorInvoiceStatus.Approved ? "Payment pending" : "—")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    @if (pay.Invoices is not null)
+    {
+        <Pager Page="pay.Invoices.Page" TotalPages="pay.Invoices.TotalPages" TotalCount="pay.Invoices.TotalCount" />
+    }
+
+    @if (terms is null || !terms.CanSubmit)
+    {
+        <Card Title="Submit an invoice">
+            <p class="muted">You can submit invoices once your engagement is active.</p>
+        </Card>
+    }
+    else
+    {
+        <Card Title="Submit an invoice">
+            <p class="muted">
+                @if (hourly)
+                {
+                    <span>Your contract rate is <strong>@Fmt.Money(terms.Rate) per hour</strong>. Enter the hours for each piece of work; the amount is calculated from your contract rate.</span>
+                }
+                else
+                {
+                    <span>Your contract fee is <strong>@Fmt.Money(terms.Rate) per month</strong>. The first line is pre-filled with it; add other agreed items below.</span>
+                }
+            </p>
+            <form method="post" @formname="submit-invoice" @onsubmit="SubmitInvoiceAsync" enctype="multipart/form-data" class="form form-wide">
+                <AntiforgeryToken />
+                <div class="grid-3">
+                    <Field Label="Your invoice number" For="invoiceNumber" Errors="FieldErrors" Key="invoiceNumber" Hint="Each number can be used once.">
+                        <input id="invoiceNumber" name="Input.InvoiceNumber" value="@Form.InvoiceNumber" maxlength="40" required />
+                    </Field>
+                    <Field Label="Period from" For="periodStart" Errors="FieldErrors" Key="periodStart">
+                        <input id="periodStart" name="Input.PeriodStart" type="date" value="@Fmt.IsoDate(Form.PeriodStart)" required />
+                    </Field>
+                    <Field Label="Period to" For="periodEnd" Errors="FieldErrors" Key="periodEnd">
+                        <input id="periodEnd" name="Input.PeriodEnd" type="date" value="@Fmt.IsoDate(Form.PeriodEnd)" required />
+                    </Field>
+                </div>
+
+                <fieldset class="lines">
+                    <legend>Lines</legend>
+                    @if (FieldErrors.TryGetValue("lines", out var lineErrors))
+                    {
+                        @foreach (var message in lineErrors)
+                        {
+                            <p class="field-error">@message</p>
+                        }
+                    }
+                    @for (var i = 0; i < Form.Lines.Count; i++)
+                    {
+                        var index = i;
+                        var line = Form.Lines[index];
+                        <div class="line-row @(hourly ? "line-row-hourly" : null)">
+                            <Field Label="@($"Line {index + 1} description")" For="@($"line-{index}-description")" Errors="FieldErrors" Key="@($"lines[{index}].description")">
+                                <input id="@($"line-{index}-description")" name="@($"Input.Lines[{index}].Description")" value="@line.Description" maxlength="200" />
+                            </Field>
+                            <Field Label="@(hourly ? "Hours" : "Quantity")" For="@($"line-{index}-quantity")" Errors="FieldErrors" Key="@($"lines[{index}].quantity")">
+                                <input id="@($"line-{index}-quantity")" name="@($"Input.Lines[{index}].Quantity")" value="@line.Quantity" inputmode="decimal" autocomplete="off" />
+                            </Field>
+                            @if (!hourly)
+                            {
+                                <Field Label="@($"Unit price ({terms.Rate.Currency})")" For="@($"line-{index}-unit-price")" Errors="FieldErrors" Key="@($"lines[{index}].unitPrice")">
+                                    <input id="@($"line-{index}-unit-price")" name="@($"Input.Lines[{index}].UnitPrice")" value="@line.UnitPrice" inputmode="decimal" autocomplete="off" />
+                                </Field>
+                            }
+                        </div>
+                    }
+                    <p class="hint">Leave unused lines empty.</p>
+                </fieldset>
+
+                <div class="grid-2">
+                    <Field Label="Notes" For="notes" Errors="FieldErrors" Key="notes" Optional="true">
+                        <textarea id="notes" name="Input.Notes" rows="3" maxlength="1000">@Form.Notes</textarea>
+                    </Field>
+                    <Field Label="Attach your invoice document" For="attachment" Errors="FieldErrors" Key="attachment" Optional="true" Hint="PDF, PNG or JPEG, up to 10 MB.">
+                        <input id="attachment" name="Attachment" type="file" accept="application/pdf,image/png,image/jpeg" />
+                    </Field>
+                </div>
+                <button type="submit" class="btn btn-primary">Submit invoice</button>
+            </form>
+        </Card>
+    }
+}
+
+@code {
+    private const int LineRows = 4;
+
+    private MyPayDto? pay;
+
+    private InvoiceInput Form => Input!;
+
+    [SupplyParameterFromQuery(Name = "page")]
+    private int? PageNumber { get; set; }
+
+    [SupplyParameterFromForm(FormName = "submit-invoice")]
+    private InvoiceInput? Input { get; set; }
+
+    [Inject]
+    private TimeProvider Clock { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var posted = Input is not null;
+        Input ??= new();
+        if (!await LoadAsync(async () => pay = await MyPayUseCase.Handle(new PageRequest(PageNumber ?? 1), Ct)))
+        {
+            return;
+        }
+
+        if (!posted && pay?.ContractorTerms is { } terms)
+        {
+            // Sensible defaults for a fresh form: this month, and the monthly fee on the first line.
+            var period = PayPeriod.Containing(Clock.Today());
+            Input.PeriodStart = period.Start;
+            Input.PeriodEnd = period.End;
+            if (terms.PayBasis == PayBasis.Monthly)
+            {
+                Input.Lines.Add(new LineInput { Description = $"Monthly fee — {period.Label}", Quantity = "1", UnitPrice = PayText.Amount(terms.Rate) });
+            }
+        }
+
+        while (Input.Lines.Count < LineRows)
+        {
+            Input.Lines.Add(new LineInput());
+        }
+    }
+
+    private async Task SubmitInvoiceAsync()
+    {
+        var input = Input!;
+        var lines = input.Lines.Select(l => new ContractorInvoiceLineInput(l.Description, PayParsing.Amount(l.Quantity) ?? Unreadable(l.Quantity), PayParsing.Amount(l.UnitPrice) ?? Unreadable(l.UnitPrice))).ToList();
+        var file = HttpContext?.Request.Form.Files.GetFile("Attachment") is { Length: > 0 } upload ? upload : null;
+        Guid invoiceId = default;
+        var ok = await SubmitAsync(async () =>
+        {
+            await using var stream = file?.OpenReadStream();
+            var attachment = file is null ? null : new FileUpload(stream!, file.FileName, file.ContentType);
+            invoiceId = await SubmitUseCase.Handle(new SubmitContractorInvoiceCommand(input.InvoiceNumber ?? "", input.PeriodStart, input.PeriodEnd, lines, input.Notes), attachment, Ct);
+        });
+        if (ok)
+        {
+            RedirectWithFlash($"/me/pay/invoices/{invoiceId}", "Invoice submitted. You will be notified when it is reviewed.");
+        }
+    }
+
+    // Text that is not a number must fail validation on its row, not be treated as "left empty": -1 is rejected by the use case.
+    private static decimal? Unreadable(string? text) => string.IsNullOrWhiteSpace(text) ? null : -1m;
+
+    private sealed class InvoiceInput
+    {
+        public string? InvoiceNumber { get; set; }
+        public DateOnly? PeriodStart { get; set; }
+        public DateOnly? PeriodEnd { get; set; }
+        public string? Notes { get; set; }
+        public List<LineInput> Lines { get; set; } = [];
+    }
+
+    private sealed class LineInput
+    {
+        public string? Description { get; set; }
+        public string? Quantity { get; set; }
+        public string? UnitPrice { get; set; }
+    }
+}

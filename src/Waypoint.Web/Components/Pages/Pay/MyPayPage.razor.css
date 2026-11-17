@@ -1,0 +1,8 @@
+/* Invoice line editor: description wide, numbers narrow; stacks to one column on phones. Tokens only. */
+.lines { border: 1px solid var(--border); border-radius: 8px; padding: .9rem 1rem; margin: 0; min-width: 0; }
+.lines legend { font-weight: 600; font-size: .9rem; padding: 0 .35rem; }
+.line-row { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 1fr) minmax(0, 1fr); gap: .75rem 1rem; margin-bottom: .75rem; }
+.line-row-hourly { grid-template-columns: minmax(0, 4fr) minmax(0, 1fr); }
+@media (max-width: 760px) {
+  .line-row, .line-row-hourly { grid-template-columns: minmax(0, 1fr); padding-bottom: .75rem; border-bottom: 1px solid var(--border); }
+}
