@@ -40,10 +40,37 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, ITenant
         });
     }
 
-    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    public async Task LockForUpdateAsync<T>(Guid id, CancellationToken cancellationToken = default)
+        where T : Entity
+    {
+        if (Database.CurrentTransaction is null)
+        {
+            throw new InvalidOperationException("LockForUpdateAsync must run inside IAppDb.InTransactionAsync; a lock outside a transaction is released immediately.");
+        }
+
+        var entityType = Model.FindEntityType(typeof(T)) ?? throw new InvalidOperationException($"{typeof(T).Name} is not mapped.");
+        var table = entityType.GetSchemaQualifiedTableName() ?? throw new InvalidOperationException($"{typeof(T).Name} has no table.");
+        var quoted = string.Join('.', table.Split('.').Select(part => $"\"{part}\""));
+        // Only an id is interpolated as a parameter; the table name comes from the model, never from input.
+#pragma warning disable EF1002
+        await Database.ExecuteSqlRawAsync($"SELECT 1 FROM {quoted} WHERE id = @p0 FOR UPDATE", [id], cancellationToken);
+#pragma warning restore EF1002
+    }
+
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
         PrepareSave();
-        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        try
+        {
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        }
+        catch (InvalidOperationException ex) when (ex.InnerException is DbUpdateException inner)
+        {
+            // With no retrying execution strategy, EF wraps errors it classifies as transient (deadlocks, serialization
+            // failures) in "likely due to a transient failure". Callers and error mapping need the database error itself.
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(inner);
+            throw;
+        }
     }
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
@@ -136,6 +163,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, ITenant
             }
         }
 
+        var position = 0;
         foreach (var entry in ChangeTracker.Entries<Entity>().ToList())
         {
             if (entry.State == EntityState.Added)
@@ -162,7 +190,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, ITenant
             foreach (var domainEvent in entry.Entity.DomainEvents)
             {
                 var payload = JsonSerializer.Serialize(domainEvent, domainEvent.GetType(), OutboxJson.Options);
-                Set<OutboxMessage>().Add(OutboxMessage.Create(eventOrganizationId, domainEvent.EventType, payload, now));
+                Set<OutboxMessage>().Add(OutboxMessage.Create(eventOrganizationId, domainEvent.EventType, payload, now, position++));
             }
 
             entry.Entity.ClearDomainEvents();

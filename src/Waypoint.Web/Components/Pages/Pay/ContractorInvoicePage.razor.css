@@ -1,0 +1,3 @@
+/* Notes are free text typed by the contractor: keep their line breaks, never let a long word widen the page. */
+.pre-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-actions { margin-top: 1rem; }

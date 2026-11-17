@@ -88,6 +88,13 @@ public sealed class OutboxMessage
 
     public Guid? OrganizationId { get; private set; }
 
+    /// <summary>
+    /// Order within the transaction that raised it. Events from one SaveChanges share <see cref="OccurredAt"/>, a
+    /// version-7 Guid is only time-ordered to the millisecond, and EF Core inserts rows sorted by key rather than in
+    /// the order they were added — so neither the id nor a database identity column can say which came first. This can.
+    /// </summary>
+    public int Position { get; private set; }
+
     public string EventType { get; private set; } = "";
 
     public string PayloadJson { get; private set; } = "";
@@ -104,8 +111,9 @@ public sealed class OutboxMessage
 
     public bool IsDead => ProcessedAt is null && Attempts >= MaxAttempts;
 
-    public static OutboxMessage Create(Guid? organizationId, string eventType, string payloadJson, DateTimeOffset now) => new()
+    public static OutboxMessage Create(Guid? organizationId, string eventType, string payloadJson, DateTimeOffset now, int position = 0) => new()
     {
+        Position = position,
         OrganizationId = organizationId,
         EventType = eventType,
         PayloadJson = payloadJson,

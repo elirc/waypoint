@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Waypoint.Application.Abstractions;
@@ -40,6 +41,7 @@ public sealed class WaypointFactory : WebApplicationFactory<Program>, IAsyncLife
             ["ConnectionStrings:Default"] = $"{PgServer};Database={_database};Include Error Detail=true",
             ["Database:MigrateOnStartup"] = "false",
             ["Outbox:Enabled"] = "false", // tests drive the dispatcher by hand: deterministic, no sleeps
+            ["People:Jobs:Enabled"] = "false", // likewise the People jobs: tests call RunPeopleJobs with the date they want
             ["RateLimits:AuthPerMinute"] = "1000000",
             ["Storage:RootPath"] = _storage,
         }));
@@ -49,7 +51,8 @@ public sealed class WaypointFactory : WebApplicationFactory<Program>, IAsyncLife
     public async Task InitializeAsync()
     {
         await using var scope = Services.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.EnsureCreatedAsync();
+        // Apply the real migrations (not EnsureCreated), so every test run also proves the migrations build the schema.
+        await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.MigrateAsync();
     }
 
     async Task IAsyncLifetime.DisposeAsync()

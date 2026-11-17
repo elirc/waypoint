@@ -1,0 +1,130 @@
+@page "/payroll/reports"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.ReportsRead)]
+@inherits AppPage
+@using Waypoint.Application.Pay
+@using Waypoint.Domain.Pay
+@inject GetPayrollCostReport ReportUseCase
+
+<PageHeader Title="Payroll cost" Subtitle="Approved payroll by month, country and department, in your billing currency at the rates fixed when each run was approved." BackHref="@(CurrentUser.Can(Permissions.PayrollRead) ? "/payroll" : "/reports")" BackText="@(CurrentUser.Can(Permissions.PayrollRead) ? "Payroll" : "Reports")">
+    @if (report is { Rows.Count: > 0 })
+    {
+        <a class="btn" href="@($"/api/v1/payroll-reports/cost.csv?year={report.Year}")" download data-enhance-nav="false">Export CSV</a>
+    }
+</PageHeader>
+
+@if (report is not null)
+{
+    <form method="get" action="/payroll/reports" class="toolbar">
+        <div class="field">
+            <label for="year">Year</label>
+            <select id="year" name="year">
+                @foreach (var year in report.AvailableYears.Append(report.Year).Distinct().OrderByDescending(y => y))
+                {
+                    <option value="@year" selected="@(year == report.Year)">@year</option>
+                }
+            </select>
+        </div>
+        <button type="submit" class="btn">Show</button>
+    </form>
+
+    @if (report.Rows.Count == 0)
+    {
+        <Card>
+            <EmptyState Title="@($"No approved payroll in {report.Year}")" Message="Costs appear here when a payroll run is approved. Runs that are still being prepared are not counted." />
+        </Card>
+    }
+    else
+    {
+        <div class="stats">
+            <Stat Label="@($"Total payroll cost {report.Year}")" Value="@Fmt.Money(report.GrandTotal)" Hint="Gross pay + employer contributions + reimbursements" />
+            <Stat Label="Countries" Value="@report.ByCountry.Count.ToString()" />
+            <Stat Label="Payslips" Value="@report.Rows.Sum(r => r.Payslips).ToString()" />
+        </div>
+
+        @if (report.ExcludedRows > 0)
+        {
+            <Alert Kind="warning">@report.ExcludedRows group(s) were approved while the organization was billed in another currency and are not included in these totals.</Alert>
+        }
+
+        <div class="grid-3">
+            <Card Title="By month" Flush="true">
+                <div class="table-wrap">
+                    <table class="table">
+                        <thead><tr><th>Month</th><th class="num">Cost</th></tr></thead>
+                        <tbody>
+                            @foreach (var total in report.ByMonth)
+                            {
+                                <tr><td>@MonthLabel(total.Key)</td><td class="num">@Fmt.Money(total.TotalCost)</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </Card>
+            <Card Title="By country" Flush="true">
+                <div class="table-wrap">
+                    <table class="table">
+                        <thead><tr><th>Country</th><th class="num">Cost</th></tr></thead>
+                        <tbody>
+                            @foreach (var total in report.ByCountry)
+                            {
+                                <tr><td>@Fmt.Country(total.Key)</td><td class="num">@Fmt.Money(total.TotalCost)</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </Card>
+            <Card Title="By department" Flush="true">
+                <div class="table-wrap">
+                    <table class="table">
+                        <thead><tr><th>Department</th><th class="num">Cost</th></tr></thead>
+                        <tbody>
+                            @foreach (var total in report.ByDepartment)
+                            {
+                                <tr><td>@total.Key</td><td class="num">@Fmt.Money(total.TotalCost)</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </Card>
+        </div>
+
+        <Card Title="Detail" Flush="true">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead>
+                        <tr><th>Month</th><th>Country</th><th>Department</th><th class="num">Payslips</th><th class="num">Gross (local)</th><th class="num">Employer contributions (local)</th><th class="num">Total cost (local)</th><th class="num">FX rate</th><th class="num">Total cost (@report.BillingCurrency)</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in report.Rows)
+                        {
+                            <tr>
+                                <td>@(new PayPeriod(row.Year, row.Month).Label)</td>
+                                <td>@Fmt.Country(row.CountryCode)</td>
+                                <td>@row.Department</td>
+                                <td class="num">@row.Payslips</td>
+                                <td class="num">@Fmt.Money(row.LocalGross)</td>
+                                <td class="num">@Fmt.Money(row.LocalEmployerContributions)</td>
+                                <td class="num">@Fmt.Money(row.LocalTotalCost)</td>
+                                <td class="num">@row.FxRate.ToString("0.########", System.Globalization.CultureInfo.InvariantCulture)</td>
+                                <td class="num">@Fmt.Money(row.TotalCost)</td>
+                            </tr>
+                        }
+                    </tbody>
+                    <tfoot><tr><td colspan="8">Total</td><td class="num">@Fmt.Money(report.GrandTotal)</td></tr></tfoot>
+                </table>
+            </div>
+        </Card>
+    }
+}
+
+@code {
+    private PayrollCostReportDto? report;
+
+    [SupplyParameterFromQuery(Name = "year")]
+    private int? Year { get; set; }
+
+    protected override Task OnInitializedAsync() => LoadAsync(async () => report = await ReportUseCase.Handle(Year, Ct));
+
+    // Keys are "2026-10" (see PayPeriod.ToString).
+    private static string MonthLabel(string key) => new PayPeriod(int.Parse(key[..4], System.Globalization.CultureInfo.InvariantCulture), int.Parse(key[5..], System.Globalization.CultureInfo.InvariantCulture)).Label;
+}

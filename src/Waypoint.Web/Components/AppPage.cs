@@ -85,6 +85,10 @@ public abstract class AppPage : ComponentBase
         {
             Error = "Someone else changed this record while you were editing. Reload the page and try again.";
         }
+        catch (DbUpdateException ex) when (DatabaseRaces.IsLostRace(ex))
+        {
+            Error = DatabaseRaces.Message;
+        }
 
         return false;
     }

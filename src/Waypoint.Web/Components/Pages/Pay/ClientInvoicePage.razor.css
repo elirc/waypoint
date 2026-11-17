@@ -1,0 +1,8 @@
+/* Printable invoice document. Tokens only. */
+.invoice-parties { margin-bottom: 1.25rem; }
+.invoice-from { margin-top: 0; }
+.invoice-note { margin-top: 1rem; font-size: .85rem; }
+.pre-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media print {
+  .print-hint { display: none; }
+}

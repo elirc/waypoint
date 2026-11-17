@@ -3,34 +3,13 @@ using Waypoint.Domain.Countries;
 
 namespace Waypoint.Domain.People;
 
-/// <summary>
-/// Indicative exchange rates used for QUOTES only. Code, not rows, for the same reason as the country catalogue:
-/// a change is a reviewed pull request. ILLUSTRATIVE DATA — a real platform takes a daily feed from a rate provider.
-/// A saved quote stores the rate it used, so it never changes when this table does.
-/// </summary>
+/// <summary>Indicative rates for quotes: a view of the shared <see cref="ReferenceRates"/> table. Use cases prefer the organization's own rate through IFxRates.</summary>
 public static class ReferenceFx
 {
-    /// <summary>The date these indicative rates were captured. Shown next to every converted amount.</summary>
-    public static readonly DateOnly AsOf = new(2026, 11, 2);
+    public static DateOnly AsOf => ReferenceRates.AsOf;
 
-    /// <summary>US dollars per one unit of the currency.</summary>
-    private static readonly Dictionary<string, decimal> UsdPer = new(StringComparer.Ordinal)
-    {
-        ["USD"] = 1m, ["EUR"] = 1.08m, ["GBP"] = 1.27m, ["CAD"] = 0.73m, ["AUD"] = 0.66m, ["SGD"] = 0.75m,
-        ["INR"] = 0.0119m, ["PHP"] = 0.0172m, ["BRL"] = 0.18m, ["MXN"] = 0.054m, ["NGN"] = 0.00065m, ["ZAR"] = 0.055m,
-        ["PLN"] = 0.25m, ["CHF"] = 1.13m, ["SEK"] = 0.095m, ["AED"] = 0.2723m, ["JPY"] = 0.0066m, ["KRW"] = 0.00073m,
-        ["KWD"] = 3.26m,
-    };
-
-    /// <summary>Units of <paramref name="to"/> per one unit of <paramref name="from"/>, rounded to 8 decimals (the precision we store).</summary>
-    public static decimal Rate(string from, string to)
-    {
-        var source = Currencies.Normalize(from);
-        var target = Currencies.Normalize(to);
-        return source == target ? 1m : Math.Round(UsdPer[source] / UsdPer[target], 8, MidpointRounding.AwayFromZero);
-    }
+    public static decimal Rate(string from, string to) => ReferenceRates.Rate(from, to);
 }
-
 /// <summary>Waypoint's own price list. Fees are set in USD and converted to the client's billing currency for display.</summary>
 public static class FeeSchedule
 {

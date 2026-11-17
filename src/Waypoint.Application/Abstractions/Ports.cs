@@ -26,6 +26,14 @@ public interface IAppDb
 
     /// <summary>Runs <paramref name="work"/> in one database transaction (with the provider's retry strategy).</summary>
     Task<T> InTransactionAsync<T>(Func<Task<T>> work, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Row-locks one aggregate (<c>SELECT … FOR UPDATE</c>) until the current transaction ends, so concurrent
+    /// operations on it queue instead of racing. Call it inside <see cref="InTransactionAsync{T}"/>, BEFORE loading
+    /// the aggregate, so the second caller reads the first caller's committed result.
+    /// </summary>
+    Task LockForUpdateAsync<T>(Guid id, CancellationToken cancellationToken = default)
+        where T : Entity;
 }
 
 /// <summary>Which organization the current unit of work belongs to. Null means "none": tenant queries return nothing.</summary>
@@ -35,6 +43,20 @@ public interface ITenantContext
 
     /// <summary>Pins the tenant for background work (outbox handlers, jobs, seeding). Dispose to restore.</summary>
     IDisposable Use(Guid organizationId);
+}
+
+/// <summary>An exchange rate as applied to one conversion: what to store on the document that used it.</summary>
+public sealed record FxRateQuote(string From, string To, decimal Rate, DateOnly EffectiveFrom, string Source);
+
+/// <summary>
+/// The rate to use for a conversion on a date: the organization's own effective-dated rate when finance has
+/// entered one, otherwise the shared reference table. Owned and implemented by the Pay module; quotes (People)
+/// and expense approvals (Manage) read through this port so every module converts the same way.
+/// The caller stores the returned rate; nothing looks a rate up again for a document that exists.
+/// </summary>
+public interface IFxRates
+{
+    Task<FxRateQuote> GetAsync(string from, string to, DateOnly on, CancellationToken ct);
 }
 
 public interface IPasswordHasher

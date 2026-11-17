@@ -1,0 +1,226 @@
+@page "/payroll"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.PayrollRead)]
+@inherits AppPage
+@using Waypoint.Application.Pay
+@using Waypoint.Domain.Pay
+@inject ListPayrollRuns ListUseCase
+@inject CreatePayrollRun CreateUseCase
+
+<PageHeader Title="Payroll" Subtitle="One run per country and month: calculate, review, get it approved by a second person, then pay.">
+    @if (CurrentUser.Can(Permissions.ReportsRead))
+    {
+        <a class="btn" href="/payroll/reports">Cost reports</a>
+    }
+</PageHeader>
+
+<FormErrors Error="@Error" />
+
+@if (overview is not null)
+{
+    <Card Title="This month and next" Flush="true">
+        @if (overview.Upcoming.Count == 0)
+        {
+            <EmptyState Title="Nobody to pay yet" Message="Payroll appears here as soon as an employee is active. Contractors are paid from their invoices instead." />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead>
+                        <tr><th>Period</th><th>Country</th><th class="num">Employees</th><th>Input cut-off</th><th>Pay day</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in overview.Upcoming)
+                        {
+                            var period = new PayPeriod(item.Year, item.Month);
+                            <tr>
+                                <td>@period.Label</td>
+                                <td>@Fmt.Country(item.CountryCode)</td>
+                                <td class="num">@item.EligibleEmployees</td>
+                                <td>@Fmt.Date(item.CutOffDate)</td>
+                                <td>@Fmt.Date(item.PayDate)</td>
+                                <td>
+                                    @if (item.Status is { } status)
+                                    {
+                                        <Badge Value="status" />
+                                    }
+                                    else
+                                    {
+                                        <Badge Text="Not started" Tone="neutral" />
+                                    }
+                                </td>
+                                <td class="actions">
+                                    @if (item.RunId is { } runId)
+                                    {
+                                        <a class="btn btn-sm" href="@($"/payroll/runs/{runId}")">Open</a>
+                                    }
+                                    else if (canManage)
+                                    {
+                                        <ActionForm Name="@($"start-{item.CountryCode}-{item.Year}-{item.Month}")" Label="Start run" Class="btn-primary" OnSubmit="() => StartAsync(item.CountryCode, item.Year, item.Month)" />
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+
+    @if (overview.Leavers.Count > 0)
+    {
+        <Card Title="Leavers and final pay" Flush="true">
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Employee</th><th>Country</th><th>Last working day</th><th>Final payslip</th><th>Run</th></tr></thead>
+                    <tbody>
+                        @foreach (var leaver in overview.Leavers)
+                        {
+                            <tr>
+                                <td>@leaver.Name</td>
+                                <td>@Fmt.Country(leaver.CountryCode)</td>
+                                <td>@Fmt.Date(leaver.EndDate)</td>
+                                <td>@(new PayPeriod(leaver.FinalYear, leaver.FinalMonth).Label), prorated to the last day</td>
+                                <td>
+                                    @if (leaver.FinalRunId is { } runId && leaver.FinalRunStatus is { } status)
+                                    {
+                                        <a href="@($"/payroll/runs/{runId}")"><Badge Value="status" /></a>
+                                    }
+                                    else
+                                    {
+                                        <Badge Text="Not started" Tone="neutral" />
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </Card>
+    }
+
+    <Card Title="All runs" Flush="true">
+        <form method="get" action="/payroll" class="toolbar card-body">
+            <div class="field">
+                <label for="filter-country">Country</label>
+                <select id="filter-country" name="country">
+                    <option value="">All countries</option>
+                    @foreach (var country in CountryCatalog.All)
+                    {
+                        <option value="@country.Code" selected="@(country.Code == Country)">@country.Name</option>
+                    }
+                </select>
+            </div>
+            <div class="field">
+                <label for="filter-year">Year</label>
+                <input id="filter-year" name="year" type="number" min="2000" max="2100" value="@Year" placeholder="Any" />
+            </div>
+            <button type="submit" class="btn">Filter</button>
+        </form>
+        @if (overview.Runs.Items.Count == 0)
+        {
+            <EmptyState Title="No payroll runs found" Message="@(Country is null && Year is null ? "Start the first run from the table above." : "No runs match this filter.")" />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead>
+                        <tr><th>Period</th><th>Country</th><th>Status</th><th class="num">Employees</th><th class="num">Gross</th><th class="num">Net</th><th class="num">Total cost</th><th>Pay day</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var run in overview.Runs.Items)
+                        {
+                            <tr>
+                                <td><a href="@($"/payroll/runs/{run.Id}")">@(new PayPeriod(run.Year, run.Month).Label)</a></td>
+                                <td>@Fmt.Country(run.CountryCode)</td>
+                                <td><Badge Value="run.Status" /></td>
+                                <td class="num">@run.EmployeeCount</td>
+                                <td class="num">@Fmt.Money(run.TotalGross)</td>
+                                <td class="num">@Fmt.Money(run.TotalNet)</td>
+                                <td class="num">@Fmt.Money(run.TotalCost)</td>
+                                <td>@Fmt.Date(run.PayDate)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="overview.Runs.Page" TotalPages="overview.Runs.TotalPages" TotalCount="overview.Runs.TotalCount" />
+
+    @if (canManage)
+    {
+        <Card Title="Start a run for another period">
+            <form method="post" @formname="create-run" @onsubmit="CreateAsync" class="form form-wide">
+                <AntiforgeryToken />
+                <div class="grid-3">
+                    <Field Label="Country" For="countryCode" Errors="FieldErrors" Key="countryCode">
+                        <select id="countryCode" name="Input.CountryCode" required><CountryOptions Selected="@Input.CountryCode" /></select>
+                    </Field>
+                    <Field Label="Month" For="month" Errors="FieldErrors" Key="month" Hint="Up to one month ahead, or a past month you still need to run.">
+                        <select id="month" name="Input.Month">
+                            @for (var m = 1; m <= 12; m++)
+                            {
+                                <option value="@m" selected="@(m == Input.Month)">@(new DateOnly(2000, m, 1).ToString("MMMM", System.Globalization.CultureInfo.InvariantCulture))</option>
+                            }
+                        </select>
+                    </Field>
+                    <Field Label="Year" For="year" Errors="FieldErrors" Key="year">
+                        <input id="year" name="Input.Year" type="number" min="2000" max="2100" value="@Input.Year" required />
+                    </Field>
+                </div>
+                <button type="submit" class="btn btn-primary">Start run</button>
+            </form>
+        </Card>
+    }
+}
+
+@code {
+    private PayrollOverviewDto? overview;
+    private bool canManage;
+
+    [SupplyParameterFromQuery(Name = "page")]
+    private int? PageNumber { get; set; }
+
+    [SupplyParameterFromQuery(Name = "country")]
+    private string? Country { get; set; }
+
+    [SupplyParameterFromQuery(Name = "year")]
+    private int? Year { get; set; }
+
+    [SupplyParameterFromForm(FormName = "create-run")]
+    private RunInput Input { get; set; } = null!;
+
+    [Inject]
+    private TimeProvider Clock { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var today = Clock.Today();
+        Input ??= new RunInput { Year = today.Year, Month = today.Month };
+        Country = string.IsNullOrWhiteSpace(Country) ? null : Country;
+        canManage = CurrentUser.Can(Permissions.PayrollManage);
+        await LoadAsync(async () => overview = await ListUseCase.Handle(Country, Year, new PageRequest(PageNumber ?? 1), Ct));
+    }
+
+    private Task StartAsync(string countryCode, int year, int month) => CreateRunAsync(new CreatePayrollRunCommand(countryCode, year, month));
+
+    private Task CreateAsync() => CreateRunAsync(new CreatePayrollRunCommand(Input.CountryCode ?? "", Input.Year, Input.Month));
+
+    private async Task CreateRunAsync(CreatePayrollRunCommand command)
+    {
+        Guid runId = default;
+        if (await SubmitAsync(async () => runId = await CreateUseCase.Handle(command, Ct)))
+        {
+            RedirectWithFlash($"/payroll/runs/{runId}", "Run started. Calculate it to see the payslips.");
+        }
+    }
+
+    private sealed class RunInput
+    {
+        public string? CountryCode { get; set; }
+        public int Year { get; set; }
+        public int Month { get; set; }
+    }
+}

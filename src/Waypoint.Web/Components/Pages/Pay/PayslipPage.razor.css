@@ -1,0 +1,8 @@
+/* Payslip: the net-pay band and tighter tables. Tokens only, so dark mode follows automatically. */
+.payslip-parties { margin-bottom: 1.25rem; }
+.payslip-table { margin-bottom: 1rem; }
+.payslip-net { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; flex-wrap: wrap; padding: .9rem 1.1rem; border-radius: 8px; background: var(--primary-soft); border: 1px solid var(--border); font-size: 1.05rem; }
+.payslip-net strong { font-size: 1.5rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+@media print {
+  .print-hint { display: none; }
+}

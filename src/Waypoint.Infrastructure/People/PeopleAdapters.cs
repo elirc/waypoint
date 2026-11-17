@@ -177,15 +177,15 @@ public sealed class PeopleInstaller : IModuleInstaller
 /// <summary>
 /// Runs <see cref="RunPeopleJobs"/> for every organization, on a timer. One scope (so one DbContext and one
 /// transaction) per organization: a failure in one tenant's data is logged and does not stop the others.
-/// Disabled in the "Testing" environment — tests call the use case directly with the date they want.
+/// Disabled with <c>People:Jobs:Enabled=false</c> (the test host does this) — tests call the use case directly with the date they want.
 /// </summary>
-public sealed class PeopleJobsWorker(IServiceScopeFactory scopeFactory, IConfiguration configuration, IHostEnvironment environment, TimeProvider clock, ILogger<PeopleJobsWorker> logger) : BackgroundService
+public sealed class PeopleJobsWorker(IServiceScopeFactory scopeFactory, IConfiguration configuration, TimeProvider clock, ILogger<PeopleJobsWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // Read here, not in the installer: hosts may add configuration sources after services are registered.
         var options = configuration.GetSection("People:Jobs").Get<PeopleJobOptions>() ?? new PeopleJobOptions();
-        if (!options.Enabled || environment.IsEnvironment("Testing"))
+        if (!options.Enabled)
         {
             return;
         }

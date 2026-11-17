@@ -19,18 +19,8 @@ public sealed class DatabaseInitializer(
     public const string DemoOrganizationName = "Acme Robotics";
     public const string DemoPassword = "waypoint-demo-1";
 
-    /// <summary>Applies migrations. Before the first migration exists (early development) it falls back to EnsureCreated.</summary>
-    public async Task MigrateAsync(CancellationToken ct)
-    {
-        if (db.Database.GetMigrations().Any())
-        {
-            await db.Database.MigrateAsync(ct);
-        }
-        else
-        {
-            await db.Database.EnsureCreatedAsync(ct);
-        }
-    }
+    /// <summary>Applies pending migrations. Safe to run on every start: a no-op when the schema is current.</summary>
+    public Task MigrateAsync(CancellationToken ct) => db.Database.MigrateAsync(ct);
 
     /// <summary>Idempotent: does nothing if the demo organization already exists.</summary>
     public async Task SeedDemoAsync(CancellationToken ct)

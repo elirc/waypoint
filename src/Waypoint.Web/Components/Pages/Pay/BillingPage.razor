@@ -1,0 +1,108 @@
+@page "/billing"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.BillingRead)]
+@inherits AppPage
+@using Waypoint.Application.Pay
+@using Waypoint.Domain.Pay
+@inject ListClientInvoices ListUseCase
+@inject DraftContractorBilling DraftUseCase
+
+<PageHeader Title="Billing" Subtitle="Invoices from Waypoint to your organization: payroll funding, contractor payments and our fees.">
+    <a class="btn" href="/billing/fx-rates">FX rates</a>
+</PageHeader>
+
+<FormErrors Error="@Error" />
+
+@if (overview is not null)
+{
+    <div class="stats">
+        <Stat Label="Outstanding" Value="@Fmt.Money(overview.Outstanding)" Hint="Issued, not yet paid" Link="/billing?status=issued" />
+        <Stat Label="Overdue" Value="@Fmt.Money(overview.Overdue)" Hint="@(overview.OverdueCount == 0 ? "Nothing is past its due date" : $"{overview.OverdueCount} invoice(s) past the due date")" Link="/billing?status=overdue" />
+        <Stat Label="Contractor payments to bill" Value="@overview.UnbilledContractorInvoices.ToString()" Hint="Paid by Waypoint, not yet on an invoice" />
+    </div>
+
+    @if (overview.UnbilledContractorInvoices > 0 && canManage)
+    {
+        <Card Title="Contractor payments waiting to be billed">
+            <p>@overview.UnbilledContractorInvoices paid contractor invoice(s) have not been passed through yet. They are added to the next payroll invoice automatically; you can also bill them now. A draft is created first so you can check it before it gets a number.</p>
+            <ActionForm Name="draft-contractor-billing" Label="Draft an invoice for them" Class="btn-primary" OnSubmit="DraftAsync" />
+        </Card>
+    }
+
+    <nav class="tabs" aria-label="Filter by status">
+        @foreach (var (value, label) in Filters)
+        {
+            var active = string.Equals(Status ?? "", value, StringComparison.OrdinalIgnoreCase);
+            <a class="tab @(active ? "active" : null)" href="@(value.Length == 0 ? "/billing" : $"/billing?status={value}")" aria-current="@(active ? "page" : null)">@label</a>
+        }
+    </nav>
+
+    <Card Flush="true">
+        @if (overview.Invoices.Items.Count == 0)
+        {
+            <EmptyState Title="@(string.IsNullOrEmpty(Status) ? "No invoices yet" : "No invoices in this status")"
+                        Message="@(string.IsNullOrEmpty(Status) ? "The first invoice is issued when a payroll run is approved or a contractor payment is billed." : "Try another filter.")" />
+        }
+        else
+        {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead><tr><th>Number</th><th>For</th><th>Issued</th><th>Due</th><th class="num">Total</th><th class="num">Outstanding</th><th>Status</th></tr></thead>
+                    <tbody>
+                        @foreach (var invoice in overview.Invoices.Items)
+                        {
+                            <tr>
+                                <td><a href="@($"/billing/invoices/{invoice.Id}")">@(invoice.Number ?? "Draft")</a></td>
+                                <td>@invoice.Title</td>
+                                <td>@Fmt.Date(invoice.IssueDate)</td>
+                                <td>@(invoice.Kind == ClientInvoiceKind.CreditNote ? "—" : Fmt.Date(invoice.DueDate))</td>
+                                <td class="num">@(invoice.Kind == ClientInvoiceKind.CreditNote ? "−" : "")@Fmt.Money(invoice.Total)</td>
+                                <td class="num">@Fmt.Money(invoice.Outstanding)</td>
+                                <td>
+                                    @if (invoice.Kind == ClientInvoiceKind.CreditNote && invoice.Status != ClientInvoiceDisplayStatus.Draft)
+                                    {
+                                        <Badge Text="Credit note" Tone="info" />
+                                    }
+                                    else
+                                    {
+                                        <Badge Value="invoice.Status" />
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </Card>
+    <Pager Page="overview.Invoices.Page" TotalPages="overview.Invoices.TotalPages" TotalCount="overview.Invoices.TotalCount" />
+}
+
+@code {
+    private static readonly (string Value, string Label)[] Filters =
+        [("", "All"), ("issued", "Issued"), ("overdue", "Overdue"), ("paid", "Paid"), ("draft", "Drafts"), ("void", "Void")];
+
+    private BillingOverviewDto? overview;
+    private bool canManage;
+
+    [SupplyParameterFromQuery(Name = "page")]
+    private int? PageNumber { get; set; }
+
+    [SupplyParameterFromQuery(Name = "status")]
+    private string? Status { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        canManage = CurrentUser.Can(Permissions.BillingManage);
+        Status = Filters.Any(f => string.Equals(f.Value, Status, StringComparison.OrdinalIgnoreCase)) ? Status : null;
+        await LoadAsync(async () => overview = await ListUseCase.Handle(Status, new PageRequest(PageNumber ?? 1), Ct));
+    }
+
+    private async Task DraftAsync()
+    {
+        Guid invoiceId = default;
+        if (await SubmitAsync(async () => invoiceId = await DraftUseCase.Handle(Ct)))
+        {
+            RedirectWithFlash($"/billing/invoices/{invoiceId}", "Draft created. Check the lines, then issue it.");
+        }
+    }
+}

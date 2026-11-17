@@ -1,0 +1,306 @@
+@page "/billing/invoices/{Id:guid}"
+@attribute [Authorize(Policy = Permissions.Policy + Permissions.BillingRead)]
+@inherits AppPage
+@using Waypoint.Application.Pay
+@using Waypoint.Domain.Pay
+@inject GetClientInvoice GetUseCase
+@inject IssueClientInvoice IssueUseCase
+@inject DeleteDraftClientInvoice DeleteUseCase
+@inject RecordClientPayment PaymentUseCase
+@inject IssueCreditNote CreditUseCase
+
+@if (invoice is not null)
+{
+    var isCreditNote = invoice.Kind == ClientInvoiceKind.CreditNote;
+    var converted = invoice.Lines.Where(l => l.FxSource is not null && l.FxSource != FxQuote.SourceIdentity).ToList();
+
+    <PageHeader Title="@(invoice.Number is null ? "Draft invoice" : $"{(isCreditNote ? "Credit note" : "Invoice")} {invoice.Number}")" Subtitle="@invoice.Title" BackHref="/billing" BackText="Billing">
+        @if (isCreditNote && invoice.Status != ClientInvoiceDisplayStatus.Draft)
+        {
+            <Badge Text="Credit note" Tone="info" />
+        }
+        else
+        {
+            <Badge Value="invoice.Status" />
+        }
+    </PageHeader>
+
+    <FormErrors Error="@Error" />
+
+    @if (invoice.Status == ClientInvoiceDisplayStatus.Overdue)
+    {
+        <Alert Kind="danger">This invoice was due on @Fmt.Date(invoice.DueDate). @Fmt.Money(invoice.Outstanding) is still outstanding@(invoice.PayrollRunId is not null ? ", and the payroll it funds cannot be paid out until it is settled" : "").</Alert>
+    }
+    @if (invoice.Status == ClientInvoiceDisplayStatus.Draft)
+    {
+        <Alert Kind="info">A draft has no number and is not owed yet. Issue it to send it to the client, or delete it — the contractor payments on it then go back into the queue.</Alert>
+    }
+
+    <p class="muted print-hint">To keep a copy, print this page or save it as PDF from your browser (Ctrl/Cmd + P).</p>
+
+    <Card Class="invoice-doc">
+        <div class="grid-2 invoice-parties">
+            <div>
+                <p class="invoice-from"><strong>Waypoint Employment Services</strong><br />Employer of Record and global payroll</p>
+                <dl class="dl">
+                    <dt>Bill to</dt>
+                    <dd>
+                        <strong>@invoice.BillToName</strong>
+                        @if (invoice.BillToAddress is not null)
+                        {
+                            <div class="pre-wrap">@invoice.BillToAddress</div>
+                        }
+                        @if (invoice.BillToTaxId is not null)
+                        {
+                            <div>Tax ID @invoice.BillToTaxId</div>
+                        }
+                    </dd>
+                </dl>
+            </div>
+            <dl class="dl">
+                <dt>@(isCreditNote ? "Credit note" : "Invoice") number</dt><dd>@(invoice.Number ?? "Assigned when issued")</dd>
+                <dt>Issue date</dt><dd>@Fmt.Date(invoice.IssueDate)</dd>
+                @if (!isCreditNote)
+                {
+                    <dt>Due date</dt><dd>@Fmt.Date(invoice.DueDate)@(invoice.DueDate is not null ? $" ({PlatformFees.PaymentTermsDays} days)" : "")</dd>
+                }
+                <dt>Currency</dt><dd>@invoice.Currency</dd>
+                @if (invoice.CreditedInvoice is { } credited)
+                {
+                    <dt>Credits invoice</dt><dd><a href="@($"/billing/invoices/{credited.Id}")">@credited.Number</a> (@Fmt.Money(credited.Total))</dd>
+                }
+                @if (invoice.PayrollRunId is { } runId && CurrentUser.Can(Permissions.PayrollRead))
+                {
+                    <dt>Payroll run</dt><dd><a href="@($"/payroll/runs/{runId}")">Open the run</a></dd>
+                }
+                @if (invoice.Notes is not null)
+                {
+                    <dt>@(isCreditNote ? "Reason" : "Notes")</dt><dd class="pre-wrap">@invoice.Notes</dd>
+                }
+            </dl>
+        </div>
+
+        <div class="table-wrap">
+            <table class="table">
+                <thead><tr><th>Description</th><th class="num">Quantity</th><th class="num">Unit price</th><th class="num">Amount</th></tr></thead>
+                <tbody>
+                    @foreach (var line in invoice.Lines)
+                    {
+                        <tr>
+                            <td>
+                                @line.Description
+                                @if (line.FxSource is not null && line.FxSource != FxQuote.SourceIdentity)
+                                {
+                                    <div class="muted">@Fmt.Money(line.SourceAmount) at @Rate(line.FxRate) (@line.FxSource, effective @Fmt.Date(line.FxEffectiveFrom))</div>
+                                }
+                            </td>
+                            <td class="num">@line.Quantity.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)</td>
+                            <td class="num">@Fmt.Money(line.UnitAmount)</td>
+                            <td class="num">@Fmt.Money(line.Amount)</td>
+                        </tr>
+                    }
+                </tbody>
+                <tfoot>
+                    <tr><td colspan="3">@(isCreditNote ? "Total credited" : "Total")</td><td class="num">@Fmt.Money(invoice.Total)</td></tr>
+                    @if (!isCreditNote && invoice.Status != ClientInvoiceDisplayStatus.Draft)
+                    {
+                        @if (!invoice.AmountCredited.IsZero)
+                        {
+                            <tr><td colspan="3">Credited</td><td class="num">−@Fmt.Money(invoice.AmountCredited)</td></tr>
+                        }
+                        <tr><td colspan="3">Paid</td><td class="num">@(invoice.AmountPaid.IsZero ? "" : "−")@Fmt.Money(invoice.AmountPaid)</td></tr>
+                        <tr><td colspan="3">Outstanding</td><td class="num">@Fmt.Money(invoice.Outstanding)</td></tr>
+                    }
+                </tfoot>
+            </table>
+        </div>
+
+        @if (converted.Count > 0)
+        {
+            <p class="muted invoice-note">Amounts in other currencies were converted at the rates shown, fixed on @Fmt.Date(invoice.IssueDate). Later rate changes do not alter this document.</p>
+        }
+    </Card>
+
+    @if (invoice.Status == ClientInvoiceDisplayStatus.Draft && canManage)
+    {
+        <Card Title="This draft">
+            <div class="toolbar">
+                <ActionForm Name="issue" Label="Issue invoice" Class="btn-primary" OnSubmit="IssueAsync" />
+                <ActionForm Name="delete-draft" Label="Delete draft" Class="btn-danger" OnSubmit="DeleteAsync" />
+            </div>
+        </Card>
+    }
+
+    @if (!isCreditNote && invoice.Status != ClientInvoiceDisplayStatus.Draft)
+    {
+        <Card Title="Payments received" Flush="@(invoice.Payments.Count > 0 && !CanRecord)">
+            @if (invoice.Payments.Count == 0)
+            {
+                <p class="muted">No payment recorded yet.</p>
+            }
+            else
+            {
+                <div class="table-wrap">
+                    <table class="table">
+                        <thead><tr><th>Received</th><th>Bank reference</th><th class="num">Amount</th></tr></thead>
+                        <tbody>
+                            @foreach (var payment in invoice.Payments)
+                            {
+                                <tr><td>@Fmt.Date(payment.ReceivedOn)</td><td>@payment.Reference</td><td class="num">@Fmt.Money(payment.Amount)</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+
+            @if (CanRecord)
+            {
+                <form method="post" @formname="@PaymentForm" @onsubmit="RecordPaymentAsync" class="form form-wide">
+                    <AntiforgeryToken />
+                    <div class="grid-3">
+                        <Field Label="@($"Amount received ({invoice.Currency})")" For="amount" Errors="@ErrorsFor(PaymentForm)" Key="amount">
+                            <input id="amount" name="Payment.Amount" value="@(Payment.Amount ?? PayText.Amount(invoice.Outstanding))" inputmode="decimal" required autocomplete="off" />
+                        </Field>
+                        <Field Label="Received on" For="receivedOn" Errors="@ErrorsFor(PaymentForm)" Key="receivedOn">
+                            <input id="receivedOn" name="Payment.ReceivedOn" type="date" value="@Fmt.IsoDate(Payment.ReceivedOn ?? today)" required />
+                        </Field>
+                        <Field Label="Bank reference" For="reference" Errors="@ErrorsFor(PaymentForm)" Key="reference" Hint="From the bank statement. The same reference cannot be recorded twice.">
+                            <input id="reference" name="Payment.Reference" value="@Payment.Reference" maxlength="80" required />
+                        </Field>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Record payment</button>
+                </form>
+            }
+        </Card>
+
+        @if (invoice.CreditNotes.Count > 0 || CanRecord)
+        {
+            <Card Title="Credit notes">
+                @if (invoice.CreditNotes.Count > 0)
+                {
+                    <ul class="plain-list">
+                        @foreach (var note in invoice.CreditNotes)
+                        {
+                            <li><a href="@($"/billing/invoices/{note.Id}")">@note.Number</a> <span>@Fmt.Date(note.IssueDate)</span> <span class="num">−@Fmt.Money(note.Total)</span></li>
+                        }
+                    </ul>
+                }
+
+                @if (CanRecord)
+                {
+                    <p class="muted">An issued invoice is never edited. To reduce or cancel it, issue a credit note; crediting everything that is outstanding on an unpaid invoice voids it.</p>
+                    <form method="post" @formname="@CreditForm" @onsubmit="CreditAsync" class="form form-wide">
+                        <AntiforgeryToken />
+                        <div class="grid-2">
+                            <Field Label="@($"Amount to credit ({invoice.Currency})")" For="creditAmount" Errors="@ErrorsFor(CreditForm)" Key="amount" Hint="@($"Up to {Fmt.Money(invoice.Outstanding)}.")">
+                                <input id="creditAmount" name="Credit.Amount" value="@(Credit.Amount ?? PayText.Amount(invoice.Outstanding))" inputmode="decimal" required autocomplete="off" />
+                            </Field>
+                            <Field Label="Reason" For="creditReason" Errors="@ErrorsFor(CreditForm)" Key="reason" Hint="Printed on the credit note.">
+                                <input id="creditReason" name="Credit.Reason" value="@Credit.Reason" maxlength="500" required />
+                            </Field>
+                        </div>
+                        <button type="submit" class="btn btn-danger">Issue credit note</button>
+                    </form>
+                }
+            </Card>
+        }
+    }
+}
+
+@code {
+    private const string PaymentForm = "record-payment";
+    private const string CreditForm = "credit-note";
+
+    private ClientInvoiceDetailDto? invoice;
+    private bool canManage;
+    private string? failedForm;
+    private DateOnly today;
+
+    [Parameter]
+    public Guid Id { get; set; }
+
+    [SupplyParameterFromForm(FormName = PaymentForm)]
+    private PaymentInput Payment { get; set; } = null!;
+
+    [SupplyParameterFromForm(FormName = CreditForm)]
+    private CreditInput Credit { get; set; } = null!;
+
+    [Inject]
+    private TimeProvider Clock { get; set; } = null!;
+
+    private string Url => $"/billing/invoices/{Id}";
+
+    private bool CanRecord => canManage && invoice is { Status: ClientInvoiceDisplayStatus.Issued or ClientInvoiceDisplayStatus.Overdue };
+
+    protected override async Task OnInitializedAsync()
+    {
+        Payment ??= new();
+        Credit ??= new();
+        today = Clock.Today();
+        canManage = CurrentUser.Can(Permissions.BillingManage);
+        await LoadAsync(async () => invoice = await GetUseCase.Handle(Id, Ct));
+    }
+
+    // Both forms have an "amount" field. Field errors are keyed by command property, so without this an invalid
+    // payment amount would also light up the credit-note amount (and the other way round).
+    private IReadOnlyDictionary<string, string[]>? ErrorsFor(string form) => failedForm == form ? FieldErrors : null;
+
+    private static string Rate(decimal rate) => rate.ToString("0.########", System.Globalization.CultureInfo.InvariantCulture);
+
+    private async Task IssueAsync()
+    {
+        string? number = null;
+        if (await SubmitAsync(async () => number = await IssueUseCase.Handle(Id, Ct)))
+        {
+            RedirectWithFlash(Url, $"Issued as {number}.");
+        }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (await SubmitAsync(() => DeleteUseCase.Handle(Id, Ct)))
+        {
+            RedirectWithFlash("/billing", "Draft deleted.");
+        }
+    }
+
+    private async Task RecordPaymentAsync()
+    {
+        failedForm = PaymentForm;
+        if (await SubmitAsync(() => PaymentUseCase.Handle(new RecordClientPaymentCommand(Id, PayParsing.Amount(Payment.Amount), Payment.ReceivedOn, Payment.Reference ?? ""), Ct)))
+        {
+            RedirectWithFlash(Url, "Payment recorded.");
+        }
+    }
+
+    private async Task CreditAsync()
+    {
+        failedForm = CreditForm;
+        Guid noteId = default;
+        var amount = PayParsing.Amount(Credit.Amount);
+        if (amount is null)
+        {
+            // An unreadable amount must not silently become "credit everything" (null means that in the command).
+            await SubmitAsync(() => throw new ValidationException(new Dictionary<string, string[]> { ["amount"] = ["Enter the amount to credit."] }));
+            return;
+        }
+
+        if (await SubmitAsync(async () => noteId = await CreditUseCase.Handle(new IssueCreditNoteCommand(Id, amount, Credit.Reason ?? ""), Ct)))
+        {
+            RedirectWithFlash($"/billing/invoices/{noteId}", "Credit note issued.");
+        }
+    }
+
+    private sealed class PaymentInput
+    {
+        public string? Amount { get; set; }
+        public DateOnly? ReceivedOn { get; set; }
+        public string? Reference { get; set; }
+    }
+
+    private sealed class CreditInput
+    {
+        public string? Amount { get; set; }
+        public string? Reason { get; set; }
+    }
+}
